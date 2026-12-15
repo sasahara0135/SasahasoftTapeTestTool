@@ -1,0 +1,2224 @@
+using Microsoft.Win32.SafeHandles;
+using System.Diagnostics;
+using System.ComponentModel;
+using System.Formats.Tar;
+using System.IO.Compression;
+using System.Text;
+using System.Runtime.InteropServices;
+
+namespace SasahasoftTapeTestTool
+{
+    /// <summary>
+    /// テープドライブ(\\.\TAPEn)を Win32 テープ API および SCSI パススルーで直接操作する検証用メイン画面。
+    /// 位置移動・ファイル読み書き・フォルダのアーカイブ保存/復元・消去・パーティーション操作・ドライブ設定を提供する。
+    /// </summary>
+    public partial class Form1 : Form
+    {
+        /// <summary>CreateFile 用アクセス権: 読み取り (GENERIC_READ)。</summary>
+        private const uint GenericRead = 0x80000000;
+        /// <summary>CreateFile 用アクセス権: 書き込み (GENERIC_WRITE)。</summary>
+        private const uint GenericWrite = 0x40000000;
+        /// <summary>CreateFile 用共有モード: 他プロセスからの読み取りを許可 (FILE_SHARE_READ)。</summary>
+        private const uint FileShareRead = 0x00000001;
+        /// <summary>CreateFile 用共有モード: 他プロセスからの書き込みを許可 (FILE_SHARE_WRITE)。</summary>
+        private const uint FileShareWrite = 0x00000002;
+        /// <summary>CreateFile 用作成方法: 既存デバイスを開く (OPEN_EXISTING)。</summary>
+        private const uint OpenExisting = 3;
+
+        /// <summary>SetTapePosition 用移動方法: 指定数の FileMark 分だけ前後に移動 (TAPE_SPACE_FILEMARKS)。</summary>
+        private const uint TapeSpaceFilemarks = 6;
+        /// <summary>SetTapePosition 用移動方法: テープ先頭へ巻き戻し (TAPE_REWIND)。</summary>
+        private const uint TapeRewind = 10;
+        /// <summary>WriteTapemark 用マーク種別: FileMark (TAPE_FILEMARKS)。</summary>
+        private const uint TapeFilemarks = 1;
+        /// <summary>PrepareTape 用操作: テープをアンロードする (TAPE_UNLOAD)。</summary>
+        private const uint TapeUnload = 1;
+        /// <summary>PrepareTape 用操作: テープの張力を調整する (TAPE_TENSION)。</summary>
+        private const uint TapeTension = 2;
+        /// <summary>位置指定方法: 絶対ブロック位置 (TAPE_ABSOLUTE_POSITION)。巻き戻し未対応時の代替や位置取得に使用。</summary>
+        private const uint TapeAbsolutePosition = 0;
+        /// <summary>位置指定方法: 論理ブロック位置 (TAPE_LOGICAL_POSITION)。巻き戻し未対応時の代替や位置取得に使用。</summary>
+        private const uint TapeLogicalPosition = 1;
+        /// <summary>EraseTape 用消去方式: ショート消去 (TAPE_ERASE_SHORT)。</summary>
+        private const uint TapeEraseShort = 0;
+        /// <summary>EraseTape 用消去方式: ロング消去 (TAPE_ERASE_LONG)。</summary>
+        private const uint TapeEraseLong = 1;
+        /// <summary>CreateTapePartition 用方式: 固定サイズパーティーション (TAPE_FIXED_PARTITIONS)。</summary>
+        private const uint TapeFixedPartitions = 0;
+        /// <summary>CreateTapePartition 用方式: パーティーション数指定 (TAPE_SELECT_PARTITIONS)。パーティーション解除(1分割化)に使用。</summary>
+        private const uint TapeSelectPartitions = 1;
+        /// <summary>GetTapeParameters 用操作: 媒体情報の取得 (GET_TAPE_MEDIA_INFORMATION)。</summary>
+        private const uint GetTapeMediaInformation = 0;
+        /// <summary>GetTapeParameters 用操作: ドライブ情報の取得 (GET_TAPE_DRIVE_INFORMATION)。</summary>
+        private const uint GetTapeDriveInformation = 1;
+        /// <summary>SetTapeParameters 用操作: ドライブ情報の設定 (SET_TAPE_DRIVE_INFORMATION)。</summary>
+        private const uint SetTapeDriveInformation = 1;
+        /// <summary>GetTapePosition 用位置種別: 絶対ブロック (TAPE_ABSOLUTE_BLOCK)。現在位置の退避に最優先で使用。</summary>
+        private const uint TapeAbsoluteBlock = 3;
+        /// <summary>DeviceIoControl 用制御コード: IOCTL_SCSI_PASS_THROUGH。</summary>
+        private const uint IoctlScsiPassThrough = 0x0004D004;
+
+        /// <summary>SCSI コマンド: MODE SELECT(6) のオペレーションコード。</summary>
+        private const byte ScsiOpModeSelect6 = 0x15;
+        /// <summary>SCSI モードページ: Medium Partition ページ (0x11)。</summary>
+        private const byte ScsiPageMediumPartition = 0x11;
+        /// <summary>SCSI パススルーのデータ転送方向: ホスト→デバイス (SCSI_IOCTL_DATA_OUT)。</summary>
+        private const byte SptDataOut = 0;
+        /// <summary>SCSI パススルーで受け取るセンスデータバッファのバイト数。</summary>
+        private const int SenseBufferLength = 32;
+        /// <summary>MODE SELECT で送信するパラメータデータ(モードパラメータヘッダ4バイト + ページ8バイト)のバイト数。</summary>
+        private const int ModeSelectParameterLength = 12;
+        /// <summary>NULL パディング用バイト数。現在は未使用。</summary>
+        private const int NullPaddingBytes = 1024;
+        /// <summary>入出力進捗をログへ通知する間隔(64MiB ごと)。</summary>
+        private const long IoProgressReportIntervalBytes = 64L * 1024L * 1024L;
+        /// <summary>アーカイブ先頭に付与する独自マジックヘッダのバイト数。</summary>
+        private const int ArchiveMagicHeaderLength = 16;
+
+        /// <summary>Win32 エラー: FileMark を検出した (ERROR_FILEMARK_DETECTED)。読み込み終了判定に使用。</summary>
+        private const int ErrorFilemarkDetected = 1101;
+        /// <summary>Win32 エラー: テープ先頭(BOM)に到達した (ERROR_BEGINNING_OF_MEDIA)。現在 Index 算出の終了判定に使用。</summary>
+        private const int ErrorBeginningOfMedia = 1102;
+        /// <summary>Win32 エラー: データ終端を検出した (ERROR_NO_DATA_DETECTED)。読み込み終了判定に使用。</summary>
+        private const int ErrorNoDataDetected = 1104;
+        /// <summary>Win32 エラー: 媒体終端に到達した (ERROR_END_OF_MEDIA)。読み込み終了判定に使用。</summary>
+        private const int ErrorEndOfMedia = 1100;
+        /// <summary>Win32 エラー: ドライブが要求機能に未対応 (ERROR_INVALID_FUNCTION)。代替手段へのフォールバック判定に使用。</summary>
+        private const int ErrorInvalidFunction = 1;
+
+        /// <summary>フォルダ保存時に使用するアーカイブ形式。画面のトグルボタンで切り替える。</summary>
+        private ArchiveFormat _selectedArchiveFormat = ArchiveFormat.TarGz;
+        /// <summary>実行中のテープ操作名。操作していない場合は null。</summary>
+        private string? _activeTapeOperationName;
+        /// <summary>
+        /// キャンセル可能な処理を実行中の場合、そのキャンセル要求元。実行中でなければ null。
+        /// キャンセルボタンから参照される。
+        /// </summary>
+        private CancellationTokenSource? _activeOperationCancellation;
+        /// <summary>遅延した進捗通知が終了済み操作の表示を変更しないようにする世代番号。</summary>
+        private long _ioProgressGeneration;
+        /// <summary>I/O操作の経過時間を表示するUIタイマー。</summary>
+        private readonly System.Windows.Forms.Timer _ioElapsedTimer = new() { Interval = 250 };
+        /// <summary>実行中I/O操作の経過時間計測用ストップウォッチ。</summary>
+        private readonly Stopwatch _ioElapsedStopwatch = new();
+
+        /// <summary>
+        /// アーカイブ先頭マジックヘッダの識別文字列 "SSTARCHIVEFMT01"(15バイト)。
+        /// <see cref="BuildArchiveMagicHeader"/> と <see cref="TryReadArchiveMagicHeader"/> で使用する。
+        /// </summary>
+        private static readonly byte[] ArchiveMagicPrefix = "SSTARCHIVEFMT01"u8.ToArray();
+
+        /// <summary>テープへ保存するアーカイブの形式。</summary>
+        private enum ArchiveFormat
+        {
+            /// <summary>gzip 圧縮した tar (tar.gz)。マジックヘッダ上の値は 1。</summary>
+            TarGz,
+            /// <summary>無圧縮の tar。マジックヘッダ上の値は 2。</summary>
+            Tar
+        }
+
+        /// <summary>
+        /// 画面を初期化し、消去方式の既定値(ショート消去)とアーカイブ形式ボタンの表示を設定する。
+        /// </summary>
+        public Form1()
+        {
+            InitializeComponent();
+            comboBoxEraseType.SelectedIndex = 0;
+            UpdateArchiveFormatToggleButtonText();
+            buttonEnableDriveCompression.Text = "ドライブ圧縮: 状態未確認";
+            _ioElapsedTimer.Tick += (_, _) => UpdateIoElapsedLabel();
+        }
+
+        /// <summary>テープ操作中はフォームの終了要求を取り消す。</summary>
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            base.OnFormClosing(e);
+
+            if (_activeTapeOperationName is not null)
+            {
+                e.Cancel = true;
+                if (e.CloseReason == CloseReason.UserClosing)
+                {
+                    var message = $"{_activeTapeOperationName} の処理中は終了できません。処理が完了してから、再度終了してください。";
+                    AppendLog($"[{DateTime.Now:HH:mm:ss}] {message}");
+                    MessageBox.Show(this, message, "終了できません", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }
+            }
+        }
+
+        /// <summary>テープデバイスのハンドルを開く (kernel32 CreateFileW)。</summary>
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern SafeFileHandle CreateFile(
+            string lpFileName,
+            uint dwDesiredAccess,
+            uint dwShareMode,
+            nint lpSecurityAttributes,
+            uint dwCreationDisposition,
+            uint dwFlagsAndAttributes,
+            nint hTemplateFile);
+
+        /// <summary>テープ位置を設定する (kernel32 SetTapePosition)。</summary>
+        /// <returns>成功時 0、失敗時は Win32 エラーコード。</returns>
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern uint SetTapePosition(
+            SafeFileHandle hDevice,
+            uint dwPositionMethod,
+            uint dwPartition,
+            uint dwOffsetLow,
+            uint dwOffsetHigh,
+            bool bImmediate);
+
+        /// <summary>FileMark などのテープマークを書き込む (kernel32 WriteTapemark)。</summary>
+        /// <returns>成功時 0、失敗時は Win32 エラーコード。</returns>
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern uint WriteTapemark(
+            SafeFileHandle hDevice,
+            uint dwTapemarkType,
+            uint dwTapemarkCount,
+            bool bImmediate);
+
+        /// <summary>テープを消去する (kernel32 EraseTape)。</summary>
+        /// <returns>成功時 0、失敗時は Win32 エラーコード。</returns>
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern uint EraseTape(
+            SafeFileHandle hDevice,
+            uint dwEraseType,
+            bool bImmediate);
+
+        /// <summary>テープドライブの状態を取得する (kernel32 GetTapeStatus)。</summary>
+        /// <returns>正常時 0、異常時は Win32 エラーコード。</returns>
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern uint GetTapeStatus(SafeFileHandle hDevice);
+
+        /// <summary>テープのロードやアンロードを行う (kernel32 PrepareTape)。</summary>
+        /// <returns>成功時 0、失敗時は Win32 エラーコード。</returns>
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern uint PrepareTape(SafeFileHandle hDevice, uint dwOperation, bool bImmediate);
+
+        /// <summary>テープのパーティーションを再構成する (kernel32 CreateTapePartition)。</summary>
+        /// <returns>成功時 0、失敗時は Win32 エラーコード。</returns>
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern uint CreateTapePartition(
+            SafeFileHandle hDevice,
+            uint dwPartitionMethod,
+            uint dwCount,
+            uint dwSize);
+
+        /// <summary>ドライブ情報を取得する (kernel32 GetTapeParameters / GET_TAPE_DRIVE_INFORMATION 用オーバーロード)。</summary>
+        /// <returns>成功時 0、失敗時は Win32 エラーコード。</returns>
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern uint GetTapeParameters(
+            SafeFileHandle hDevice,
+            uint dwOperation,
+            ref uint lpdwSize,
+            ref TapeGetDriveParameters lpTapeInformation);
+
+        /// <summary>媒体情報を取得する (kernel32 GetTapeParameters / GET_TAPE_MEDIA_INFORMATION 用オーバーロード)。</summary>
+        /// <returns>成功時 0、失敗時は Win32 エラーコード。</returns>
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern uint GetTapeParameters(
+            SafeFileHandle hDevice,
+            uint dwOperation,
+            ref uint lpdwSize,
+            ref TapeGetMediaParameters lpTapeInformation);
+
+        /// <summary>ドライブ設定を変更する (kernel32 SetTapeParameters / SET_TAPE_DRIVE_INFORMATION)。</summary>
+        /// <returns>成功時 0、失敗時は Win32 エラーコード。</returns>
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern uint SetTapeParameters(
+            SafeFileHandle hDevice,
+            uint dwOperation,
+            ref uint lpdwSize,
+            ref TapeSetDriveParameters lpTapeInformation);
+
+        /// <summary>現在のテープ位置を取得する (kernel32 GetTapePosition)。</summary>
+        /// <returns>成功時 0、失敗時は Win32 エラーコード。</returns>
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern uint GetTapePosition(
+            SafeFileHandle hDevice,
+            uint dwPositionType,
+            out uint lpdwPartition,
+            out uint lpdwOffsetLow,
+            out uint lpdwOffsetHigh);
+
+        /// <summary>SCSI パススルー要求をデバイスへ送信する (kernel32 DeviceIoControl)。</summary>
+        /// <returns>成功時 true。</returns>
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool DeviceIoControl(
+            SafeFileHandle hDevice,
+            uint dwIoControlCode,
+            ref ScsiPassThroughWithBuffers lpInBuffer,
+            uint nInBufferSize,
+            ref ScsiPassThroughWithBuffers lpOutBuffer,
+            uint nOutBufferSize,
+            out uint lpBytesReturned,
+            nint lpOverlapped);
+
+        /// <summary>GetTapeParameters で取得するドライブ情報 (TAPE_GET_DRIVE_PARAMETERS)。</summary>
+        [StructLayout(LayoutKind.Sequential)]
+        private struct TapeGetDriveParameters
+        {
+            /// <summary>ECC(誤り訂正)が有効か。</summary>
+            [MarshalAs(UnmanagedType.Bool)]
+            public bool ECC;
+            /// <summary>ハードウェア圧縮が有効か。</summary>
+            [MarshalAs(UnmanagedType.Bool)]
+            public bool Compression;
+            /// <summary>データパディングが有効か。</summary>
+            [MarshalAs(UnmanagedType.Bool)]
+            public bool DataPadding;
+            /// <summary>Setmark の通知が有効か。</summary>
+            [MarshalAs(UnmanagedType.Bool)]
+            public bool ReportSetmarks;
+            /// <summary>既定ブロックサイズ(バイト)。</summary>
+            public uint DefaultBlockSize;
+            /// <summary>最大ブロックサイズ(バイト)。</summary>
+            public uint MaximumBlockSize;
+            /// <summary>最小ブロックサイズ(バイト)。</summary>
+            public uint MinimumBlockSize;
+            /// <summary>作成可能な最大パーティーション数。</summary>
+            public uint MaximumPartitionCount;
+            /// <summary>ドライブ機能フラグ(下位32ビット)。</summary>
+            public uint FeaturesLow;
+            /// <summary>ドライブ機能フラグ(上位32ビット)。</summary>
+            public uint FeaturesHigh;
+            /// <summary>EOT 警告ゾーンのサイズ(バイト)。</summary>
+            public uint EOTWarningZoneSize;
+        }
+
+        /// <summary>GetTapeParameters で取得する媒体情報 (TAPE_GET_MEDIA_PARAMETERS)。</summary>
+        [StructLayout(LayoutKind.Sequential)]
+        private struct TapeGetMediaParameters
+        {
+            /// <summary>媒体の総容量(バイト)。</summary>
+            public long Capacity;
+            /// <summary>媒体の残り容量(バイト)。</summary>
+            public long Remaining;
+            /// <summary>媒体のブロックサイズ(バイト)。0 は可変長ブロック。</summary>
+            public uint BlockSize;
+            /// <summary>媒体上のパーティーション数。</summary>
+            public uint PartitionCount;
+            /// <summary>媒体が書き込み禁止か。</summary>
+            [MarshalAs(UnmanagedType.Bool)]
+            public bool WriteProtected;
+        }
+
+        /// <summary>SetTapeParameters で設定するドライブ情報 (TAPE_SET_DRIVE_PARAMETERS)。</summary>
+        [StructLayout(LayoutKind.Sequential)]
+        private struct TapeSetDriveParameters
+        {
+            /// <summary>ECC(誤り訂正)を有効にするか。</summary>
+            [MarshalAs(UnmanagedType.Bool)]
+            public bool ECC;
+            /// <summary>ハードウェア圧縮を有効にするか。</summary>
+            [MarshalAs(UnmanagedType.Bool)]
+            public bool Compression;
+            /// <summary>データパディングを有効にするか。</summary>
+            [MarshalAs(UnmanagedType.Bool)]
+            public bool DataPadding;
+            /// <summary>Setmark の通知を有効にするか。</summary>
+            [MarshalAs(UnmanagedType.Bool)]
+            public bool ReportSetmarks;
+            /// <summary>EOT 警告ゾーンのサイズ(バイト)。</summary>
+            public uint EOTWarningZoneSize;
+        }
+
+        /// <summary>SCSI パススルー要求ヘッダ (SCSI_PASS_THROUGH)。</summary>
+        [StructLayout(LayoutKind.Sequential)]
+        private struct ScsiPassThrough
+        {
+            /// <summary>この構造体のサイズ(バイト)。</summary>
+            public ushort Length;
+            /// <summary>コマンド完了後に返される SCSI ステータス。0 が正常(GOOD)。</summary>
+            public byte ScsiStatus;
+            /// <summary>SCSI パス ID。ポートドライバが設定する。</summary>
+            public byte PathId;
+            /// <summary>SCSI ターゲット ID。ポートドライバが設定する。</summary>
+            public byte TargetId;
+            /// <summary>論理ユニット番号。ポートドライバが設定する。</summary>
+            public byte Lun;
+            /// <summary>CDB の有効バイト数。</summary>
+            public byte CdbLength;
+            /// <summary>センスデータバッファのバイト数。</summary>
+            public byte SenseInfoLength;
+            /// <summary>データ転送方向 (<see cref="SptDataOut"/> など)。</summary>
+            public byte DataIn;
+            /// <summary>転送するデータのバイト数。</summary>
+            public uint DataTransferLength;
+            /// <summary>タイムアウト(秒)。</summary>
+            public uint TimeOutValue;
+            /// <summary>この構造体の先頭からデータバッファまでのオフセット。</summary>
+            public nint DataBufferOffset;
+            /// <summary>この構造体の先頭からセンスデータバッファまでのオフセット。</summary>
+            public uint SenseInfoOffset;
+
+            /// <summary>コマンド記述ブロック(CDB)。最大16バイト。</summary>
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 16)]
+            public byte[] Cdb;
+        }
+
+        /// <summary>SCSI パススルー要求ヘッダにセンスバッファとデータバッファを連結した送受信用構造体。</summary>
+        [StructLayout(LayoutKind.Sequential)]
+        private struct ScsiPassThroughWithBuffers
+        {
+            /// <summary>SCSI パススルー要求ヘッダ。</summary>
+            public ScsiPassThrough Spt;
+
+            /// <summary>デバイスから返されるセンスデータ。</summary>
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = SenseBufferLength)]
+            public byte[] Sense;
+
+            /// <summary>デバイスへ送信する MODE SELECT パラメータデータ。</summary>
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = ModeSelectParameterLength)]
+            public byte[] Data;
+        }
+
+        /// <summary>テープへの Win32 WriteFile 呼び出し単位の集計結果。</summary>
+        private readonly record struct TapeWriteStatistics(
+            long WriteCallCount,
+            int MinimumWriteSize,
+            int MaximumWriteSize,
+            long TotalBytesWritten);
+
+        /// <summary>
+        /// テープハンドルへ書き込む書き込み専用ストリーム。
+        /// 書き込まれたデータをバッファリングし、媒体ブロックサイズの倍数単位で WriteFile する。
+        /// 最終フラッシュ時はブロックサイズに満たない端数をゼロ埋めして書き込む。
+        /// シーク・読み込みには対応しない。
+        /// </summary>
+        private sealed class TapeWriteStream : Stream
+        {
+            /// <summary>書き込み先テープのハンドル。</summary>
+            private readonly SafeFileHandle _handle;
+            /// <summary>書き込み単位となる媒体ブロックサイズ(1 以上)。</summary>
+            private readonly int _blockSize;
+            /// <summary>書き込み待ちデータを保持するバッファ。</summary>
+            private readonly byte[] _writeBuffer;
+            /// <summary>進捗通知コールバック。null の場合は通知しない。</summary>
+            private readonly Action<long>? _progressCallback;
+            /// <summary>書き込み中断用のキャンセルトークン。</summary>
+            private readonly CancellationToken _cancellationToken;
+            /// <summary>次に進捗通知を行う累計書き込みバイト数。</summary>
+            private long _nextReportBytes;
+            /// <summary><see cref="_writeBuffer"/> に蓄積されている未書き込みバイト数。</summary>
+            private int _writeBufferCount;
+            /// <summary>成功した Win32 WriteFile の呼び出し回数。</summary>
+            private long _writeCallCount;
+            /// <summary>成功した WriteFile の最小バイト数。</summary>
+            private int _minimumWriteSize = int.MaxValue;
+            /// <summary>成功した WriteFile の最大バイト数。</summary>
+            private int _maximumWriteSize;
+
+            /// <summary>テープ書き込みストリームを生成する。</summary>
+            /// <param name="handle">書き込み先テープのハンドル。</param>
+            /// <param name="blockSize">媒体ブロックサイズ。0 以下の場合は 1 (ブロック境界なし)として扱う。</param>
+            /// <param name="bufferSize">テープ書き込みバッファサイズ。</param>
+            /// <param name="progressCallback">累計書き込みバイト数を <see cref="IoProgressReportIntervalBytes"/> ごとに受け取るコールバック。不要なら null。</param>
+            /// <param name="cancellationToken">書き込み中断用のキャンセルトークン。</param>
+            public TapeWriteStream(SafeFileHandle handle, int blockSize, int bufferSize, Action<long>? progressCallback, CancellationToken cancellationToken)
+            {
+                _handle = handle;
+                _blockSize = blockSize <= 0 ? 1 : blockSize;
+                _writeBuffer = new byte[bufferSize];
+                _progressCallback = progressCallback;
+                _cancellationToken = cancellationToken;
+                _nextReportBytes = IoProgressReportIntervalBytes;
+            }
+
+            /// <summary>テープへ実際に書き込んだ累計バイト数(ゼロ埋め分を含む)。</summary>
+            public long TotalBytesWritten { get; private set; }
+
+            /// <summary>完了した WriteFile 呼び出しのサイズ統計を取得する。</summary>
+            public TapeWriteStatistics GetWriteStatistics()
+                => new(
+                    _writeCallCount,
+                    _writeCallCount == 0 ? 0 : _minimumWriteSize,
+                    _maximumWriteSize,
+                    TotalBytesWritten);
+
+            /// <summary>読み込み非対応のため常に false。</summary>
+            public override bool CanRead => false;
+            /// <summary>シーク非対応のため常に false。</summary>
+            public override bool CanSeek => false;
+            /// <summary>書き込み専用のため常に true。</summary>
+            public override bool CanWrite => true;
+            /// <summary>非対応。参照すると <see cref="NotSupportedException"/> をスローする。</summary>
+            public override long Length => throw new NotSupportedException();
+            /// <summary>非対応。参照・設定すると <see cref="NotSupportedException"/> をスローする。</summary>
+            public override long Position
+            {
+                get => throw new NotSupportedException();
+                set => throw new NotSupportedException();
+            }
+
+            /// <summary>
+            /// バッファ内の全データをテープへ書き込む。
+            /// ブロックサイズに満たない端数はゼロ埋めして1ブロックとして書き込む。
+            /// </summary>
+            public override void Flush()
+            {
+                FlushWriteBuffer(forceFinal: true);
+            }
+
+            /// <summary>非対応。<see cref="NotSupportedException"/> をスローする。</summary>
+            public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+            /// <summary>非対応。<see cref="NotSupportedException"/> をスローする。</summary>
+            public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+            /// <summary>非対応。<see cref="NotSupportedException"/> をスローする。</summary>
+            public override void SetLength(long value) => throw new NotSupportedException();
+
+            /// <summary>
+            /// データをバッファへ追加し、ブロックサイズの倍数分が溜まったらテープへ書き込む。
+            /// </summary>
+            /// <exception cref="OperationCanceledException">キャンセルが要求された場合。</exception>
+            /// <exception cref="IOException">バッファが飽和した場合、またはテープ書き込みに失敗した場合。</exception>
+            public override void Write(byte[] buffer, int offset, int count)
+            {
+                while (count > 0)
+                {
+                    _cancellationToken.ThrowIfCancellationRequested();
+
+                    var writable = Math.Min(count, _writeBuffer.Length - _writeBufferCount);
+                    Buffer.BlockCopy(buffer, offset, _writeBuffer, _writeBufferCount, writable);
+                    _writeBufferCount += writable;
+                    offset += writable;
+                    count -= writable;
+
+                    FlushWriteBuffer(forceFinal: false);
+
+                    if (_writeBufferCount == _writeBuffer.Length)
+                    {
+                        throw new IOException("テープ書き込みバッファが飽和しました。");
+                    }
+                }
+            }
+
+            /// <summary>
+            /// データをバッファへ追加し、ブロックサイズの倍数分が溜まったらテープへ書き込む (Span 版)。
+            /// </summary>
+            /// <exception cref="OperationCanceledException">キャンセルが要求された場合。</exception>
+            /// <exception cref="IOException">バッファが飽和した場合、またはテープ書き込みに失敗した場合。</exception>
+            public override void Write(ReadOnlySpan<byte> buffer)
+            {
+                while (!buffer.IsEmpty)
+                {
+                    _cancellationToken.ThrowIfCancellationRequested();
+
+                    var writable = Math.Min(buffer.Length, _writeBuffer.Length - _writeBufferCount);
+                    buffer[..writable].CopyTo(_writeBuffer.AsSpan(_writeBufferCount, writable));
+                    _writeBufferCount += writable;
+                    buffer = buffer[writable..];
+
+                    FlushWriteBuffer(forceFinal: false);
+
+                    if (_writeBufferCount == _writeBuffer.Length)
+                    {
+                        throw new IOException("テープ書き込みバッファが飽和しました。");
+                    }
+                }
+            }
+
+            /// <summary>
+            /// バッファの内容をテープへ書き出す。
+            /// 通常時はブロックサイズの倍数分だけ書き出して端数をバッファ先頭へ残し、
+            /// 最終時は端数をゼロ埋めしてすべて書き出す。
+            /// </summary>
+            /// <param name="forceFinal">true の場合、端数をゼロ埋めしてバッファを空にする。</param>
+            private void FlushWriteBuffer(bool forceFinal)
+            {
+                _cancellationToken.ThrowIfCancellationRequested();
+
+                if (_writeBufferCount == 0)
+                {
+                    return;
+                }
+
+                var flushLength = _writeBufferCount;
+                if (_blockSize > 1)
+                {
+                    if (forceFinal)
+                    {
+                        var padding = _writeBufferCount % _blockSize;
+                        if (padding != 0)
+                        {
+                            var paddedLength = _writeBufferCount + (_blockSize - padding);
+                            Array.Clear(_writeBuffer, _writeBufferCount, paddedLength - _writeBufferCount);
+                            flushLength = paddedLength;
+                        }
+                    }
+                    else
+                    {
+                        flushLength = (_writeBufferCount / _blockSize) * _blockSize;
+                        if (flushLength == 0)
+                        {
+                            return;
+                        }
+                    }
+                }
+
+                var segment = new byte[flushLength];
+                Buffer.BlockCopy(_writeBuffer, 0, segment, 0, flushLength);
+                WriteBufferToTape(segment, flushLength);
+
+                var remain = Math.Max(0, _writeBufferCount - flushLength);
+                if (remain > 0)
+                {
+                    Buffer.BlockCopy(_writeBuffer, flushLength, _writeBuffer, 0, remain);
+                }
+
+                _writeBufferCount = remain;
+            }
+
+            /// <summary>
+            /// バッファをテープへ WriteFile し、累計書き込みバイト数を更新して必要に応じ進捗を通知する。
+            /// </summary>
+            /// <param name="buffer">書き込むデータ。</param>
+            /// <param name="count">書き込むバイト数。</param>
+            /// <exception cref="IOException">書き込みに失敗した場合、または書き込みサイズが一致しない場合。</exception>
+            private void WriteBufferToTape(byte[] buffer, int count)
+            {
+                _cancellationToken.ThrowIfCancellationRequested();
+                EnsureWin32Success(WriteFile(_handle, buffer, (uint)count, out var writtenSize, nint.Zero), "テープへの書き込みに失敗しました。");
+                if (writtenSize != count)
+                {
+                    throw new IOException("テープへの書き込みサイズが一致しませんでした。");
+                }
+
+                _writeCallCount++;
+                _minimumWriteSize = Math.Min(_minimumWriteSize, count);
+                _maximumWriteSize = Math.Max(_maximumWriteSize, count);
+                TotalBytesWritten += writtenSize;
+                if (_progressCallback is not null)
+                {
+                    while (TotalBytesWritten >= _nextReportBytes)
+                    {
+                        _progressCallback(TotalBytesWritten);
+                        _nextReportBytes += IoProgressReportIntervalBytes;
+                    }
+                }
+            }
+
+            /// <summary>破棄時に残りのバッファをゼロ埋めしてテープへ書き出す。</summary>
+            /// <param name="disposing">マネージリソースを破棄する場合は true。</param>
+            protected override void Dispose(bool disposing)
+            {
+                if (disposing)
+                {
+                    FlushWriteBuffer(forceFinal: true);
+                }
+
+                base.Dispose(disposing);
+            }
+        }
+
+        /// <summary>デバイスからデータを読み込む (kernel32 ReadFile)。テープでは FileMark 到達時に失敗として返る。</summary>
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool ReadFile(
+            SafeFileHandle hFile,
+            byte[] lpBuffer,
+            uint nNumberOfBytesToRead,
+            out uint lpNumberOfBytesRead,
+            nint lpOverlapped);
+
+        /// <summary>デバイスへデータを書き込む (kernel32 WriteFile)。</summary>
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool WriteFile(
+            SafeFileHandle hFile,
+            byte[] lpBuffer,
+            uint nNumberOfBytesToWrite,
+            out uint lpNumberOfBytesWritten,
+            nint lpOverlapped);
+
+        /// <summary>ドライブ番号からテープデバイスパス(\\.\TAPEn)を生成する。</summary>
+        /// <param name="driveIndex">テープドライブ番号。</param>
+        /// <returns>デバイスパス。</returns>
+        private static string BuildTapePath(uint driveIndex) => $@"\\.\TAPE{driveIndex}";
+
+        /// <summary>画面で指定されたドライブ番号のテープデバイスを開く。</summary>
+        /// <param name="writeAccess">書き込み権限が必要な場合は true。</param>
+        /// <returns>開いたテープハンドル。</returns>
+        /// <exception cref="IOException">デバイスを開けなかった場合。</exception>
+        private SafeFileHandle OpenTapeHandle(bool writeAccess)
+        {
+            var desiredAccess = GenericRead | (writeAccess ? GenericWrite : 0U);
+            var handle = CreateFile(
+                BuildTapePath((uint)numericDriveIndex.Value),
+                desiredAccess,
+                FileShareRead | FileShareWrite,
+                nint.Zero,
+                OpenExisting,
+                0,
+                nint.Zero);
+
+            if (handle.IsInvalid)
+            {
+                throw CreateDetailedWin32Exception(Marshal.GetLastWin32Error(), "テープドライブを開けませんでした。");
+            }
+
+            return handle;
+        }
+
+        /// <summary>BOOL を返す Win32 API の結果を検査し、失敗時は詳細付き例外をスローする。</summary>
+        /// <param name="result">API の戻り値。</param>
+        /// <param name="operationName">例外メッセージ先頭に付与する操作説明。</param>
+        /// <exception cref="IOException">result が false の場合。</exception>
+        private static void EnsureWin32Success(bool result, string operationName)
+        {
+            if (!result)
+            {
+                throw CreateDetailedWin32Exception(Marshal.GetLastWin32Error(), operationName);
+            }
+        }
+
+        /// <summary>エラーコードを返すテープ API の結果を検査し、0 以外なら詳細付き例外をスローする。</summary>
+        /// <param name="status">API の戻り値(Win32 エラーコード)。</param>
+        /// <param name="operationName">例外メッセージ先頭に付与する操作説明。</param>
+        /// <exception cref="IOException">status が 0 以外の場合。</exception>
+        private static void EnsureTapeStatusSuccess(uint status, string operationName)
+        {
+            if (status != 0)
+            {
+                throw CreateDetailedWin32Exception((int)status, operationName);
+            }
+        }
+
+        /// <summary>Win32 エラーコードとそのメッセージを含む <see cref="IOException"/> を生成する。</summary>
+        /// <param name="errorCode">Win32 エラーコード。</param>
+        /// <param name="operationName">メッセージ先頭に付与する操作説明。</param>
+        /// <returns>生成した例外。</returns>
+        private static IOException CreateDetailedWin32Exception(int errorCode, string operationName)
+        {
+            var message = new Win32Exception(errorCode).Message;
+            return new IOException($"{operationName} Win32Error={errorCode} (0x{errorCode:X8}) {message}");
+        }
+
+        /// <summary>
+        /// テープを先頭へ巻き戻す。
+        /// ドライブが TAPE_REWIND に未対応の場合は、絶対位置 0、さらに論理位置 0 への移動で代替する。
+        /// </summary>
+        /// <param name="handle">テープハンドル。</param>
+        private static void RewindTape(SafeFileHandle handle)
+        {
+            var status = SetTapePosition(handle, TapeRewind, 0, 0, 0, false);
+            if (status == ErrorInvalidFunction)
+            {
+                status = SetTapePosition(handle, TapeAbsolutePosition, 0, 0, 0, false);
+                if (status != 0)
+                {
+                    status = SetTapePosition(handle, TapeLogicalPosition, 0, 0, 0, false);
+                }
+            }
+
+            EnsureTapeStatusSuccess(status, "テープ巻き戻しに失敗しました。");
+        }
+
+        /// <summary>現在位置から指定数の FileMark 分だけテープを前方へ移動する。</summary>
+        /// <param name="handle">テープハンドル。</param>
+        /// <param name="fileMarkCount">移動する FileMark 数。</param>
+        private static void MoveByFileMarks(SafeFileHandle handle, uint fileMarkCount)
+        {
+            var status = SetTapePosition(handle, TapeSpaceFilemarks, 0, fileMarkCount, 0, false);
+            EnsureTapeStatusSuccess(status, "テープ位置移動に失敗しました。");
+        }
+
+        /// <summary>現在位置に FileMark を1つ書き込む。</summary>
+        /// <param name="handle">テープハンドル。</param>
+        private static void WriteSingleFileMark(SafeFileHandle handle)
+        {
+            var status = WriteTapemark(handle, TapeFilemarks, 1, false);
+            EnsureTapeStatusSuccess(status, "FileMark書き込みに失敗しました。");
+        }
+
+        /// <summary>テープを巻き戻した後、全体を消去する。</summary>
+        /// <param name="handle">テープハンドル。</param>
+        /// <param name="eraseType"><see cref="TapeEraseShort"/> または <see cref="TapeEraseLong"/>。</param>
+        private static void EraseWholeTape(SafeFileHandle handle, uint eraseType)
+        {
+            RewindTape(handle);
+            var status = EraseTape(handle, eraseType, false);
+            EnsureTapeStatusSuccess(status, "テープ消去に失敗しました。");
+        }
+
+        /// <summary>テープを巻き戻した後、固定サイズで2パーティーション(P0=指定サイズ、P1=残り領域)を作成する。</summary>
+        /// <param name="handle">テープハンドル。</param>
+        /// <param name="firstPartitionSizeMb">P0 のサイズ(MB)。</param>
+        private static void CreateFixedPartitions(SafeFileHandle handle, uint firstPartitionSizeMb)
+        {
+            RewindTape(handle);
+            var status = CreateTapePartition(handle, TapeFixedPartitions, 2, firstPartitionSizeMb);
+            EnsureTapeStatusSuccess(status, "パーティーション作成に失敗しました。");
+        }
+
+        /// <summary>テープを巻き戻した後、パーティーション数 1 で再構成してパーティーションを解除する。</summary>
+        /// <param name="handle">テープハンドル。</param>
+        private static void RemovePartitions(SafeFileHandle handle)
+        {
+            RewindTape(handle);
+            var status = CreateTapePartition(handle, TapeSelectPartitions, 1, 0);
+            EnsureTapeStatusSuccess(status, "パーティーション解除に失敗しました。");
+        }
+
+        /// <summary>
+        /// アーカイブ先頭に書き込むマジックヘッダ(16バイト)を生成する。
+        /// 先頭に <see cref="ArchiveMagicPrefix"/> を格納し、
+        /// 14バイト目に形式(1=tar.gz, 2=tar)、15バイト目に有効フラグ(1=有効, 0=無効)を設定する。
+        /// </summary>
+        /// <param name="format">アーカイブ形式。</param>
+        /// <param name="isValid">正常に書き込まれたアーカイブなら true、中断により無効化する場合は false。</param>
+        /// <returns>マジックヘッダのバイト列。</returns>
+        private static byte[] BuildArchiveMagicHeader(ArchiveFormat format, bool isValid)
+        {
+            var header = new byte[ArchiveMagicHeaderLength];
+            Buffer.BlockCopy(ArchiveMagicPrefix, 0, header, 0, ArchiveMagicPrefix.Length);
+            header[14] = format == ArchiveFormat.TarGz ? (byte)1 : (byte)2;
+            header[15] = isValid ? (byte)1 : (byte)0;
+            return header;
+        }
+
+        /// <summary>
+        /// ストリーム先頭からマジックヘッダを読み取り、形式と有効フラグを取得する。
+        /// ヘッダでなかった場合はストリーム位置を先頭へ戻す。
+        /// </summary>
+        /// <param name="stream">読み取り対象のストリーム(シーク可能であること)。</param>
+        /// <param name="format">ヘッダに記録された形式。ヘッダでない場合は <see cref="ArchiveFormat.TarGz"/>。</param>
+        /// <param name="isValid">ヘッダの有効フラグ。ヘッダでない場合は false。</param>
+        /// <returns>マジックヘッダを検出した場合は true。</returns>
+        private static bool TryReadArchiveMagicHeader(Stream stream, out ArchiveFormat format, out bool isValid)
+        {
+            format = ArchiveFormat.TarGz;
+            isValid = false;
+
+            var header = new byte[ArchiveMagicHeaderLength];
+            var read = stream.Read(header, 0, header.Length);
+            if (read < header.Length)
+            {
+                stream.Position = 0;
+                return false;
+            }
+
+            if (!header.AsSpan(0, ArchiveMagicPrefix.Length).SequenceEqual(ArchiveMagicPrefix))
+            {
+                stream.Position = 0;
+                return false;
+            }
+
+            format = header[14] == 2 ? ArchiveFormat.Tar : ArchiveFormat.TarGz;
+            isValid = header[15] == 1;
+            return true;
+        }
+
+        /// <summary>
+        /// 指定 Index のファイル先頭へ移動する。
+        /// Index 指定時は巻き戻してから Index 個の FileMark 分前進する。
+        /// 未指定(null)時は FileMark 1つ分後退し、失敗した場合は巻き戻す。
+        /// </summary>
+        /// <param name="handle">テープハンドル。</param>
+        /// <param name="fileIndex">移動先のファイル Index。null の場合は直前の FileMark へ戻る。</param>
+        private static void MoveToFileIndexStart(SafeFileHandle handle, uint? fileIndex)
+        {
+            if (fileIndex.HasValue)
+            {
+                RewindTape(handle);
+                if (fileIndex.Value > 0)
+                {
+                    MoveByFileMarks(handle, fileIndex.Value);
+                }
+
+                return;
+            }
+
+            var moveStatus = SetTapePosition(handle, TapeSpaceFilemarks, 0, unchecked((uint)-1), 0, false);
+            if (moveStatus != 0)
+            {
+                RewindTape(handle);
+            }
+        }
+
+        /// <summary>
+        /// アーカイブ書き込みが中断された場合の後始末を行う。
+        /// 書き込み開始位置へ戻り、無効フラグ付きのマジックヘッダで先頭を上書きして、
+        /// 復元時に不完全なアーカイブとして扱われるようにする。
+        /// </summary>
+        /// <param name="handle">テープハンドル。</param>
+        /// <param name="fileIndex">書き込みを開始したファイル Index。</param>
+        /// <param name="format">書き込もうとしていたアーカイブ形式。</param>
+        /// <param name="bufferSize">テープ書き込みバッファサイズ。</param>
+        private static void RecoverInterruptedArchiveWrite(SafeFileHandle handle, uint? fileIndex, ArchiveFormat format, int bufferSize)
+        {
+            MoveToFileIndexStart(handle, fileIndex);
+
+            var invalidHeader = BuildArchiveMagicHeader(format, isValid: false);
+            var media = GetMediaParameters(handle);
+            var blockSize = media.BlockSize > 1 ? (int)media.BlockSize : 1;
+
+            using var tapeStream = new TapeWriteStream(handle, blockSize, bufferSize, null, CancellationToken.None);
+            tapeStream.Write(invalidHeader, 0, invalidHeader.Length);
+            tapeStream.Flush();
+        }
+
+        /// <summary>SetTapePosition を即時復帰なし(bImmediate=false)で呼び出し、ステータスをそのまま返す。</summary>
+        /// <returns>成功時 0、失敗時は Win32 エラーコード。</returns>
+        private static uint SetTapePositionStatus(SafeFileHandle handle, uint method, uint partition, uint offsetLow, uint offsetHigh)
+            => SetTapePosition(handle, method, partition, offsetLow, offsetHigh, false);
+
+        /// <summary>
+        /// 現在位置が先頭から何番目のファイル(FileMark 区切り)かを求める。
+        /// 現在位置を退避した後、テープ先頭に達するまで FileMark を1つずつ後退して数え、最後に元の位置へ戻す。
+        /// </summary>
+        /// <param name="handle">テープハンドル。</param>
+        /// <returns>現在のファイル Index。ドライブが位置取得に未対応の場合は null。</returns>
+        /// <exception cref="IOException">位置の取得・移動・復元に失敗した場合。</exception>
+        private static uint? GetCurrentFileMarkIndex(SafeFileHandle handle)
+        {
+            uint savedPartition = 0;
+            uint savedOffsetLow = 0;
+            uint savedOffsetHigh = 0;
+            uint selectedPositionType = 0;
+            var positionTypes = new[] { TapeAbsoluteBlock, TapeLogicalPosition, TapeAbsolutePosition };
+
+            var positionTypeResolved = false;
+            foreach (var positionType in positionTypes)
+            {
+                var getPosStatus = GetTapePosition(handle, positionType, out savedPartition, out savedOffsetLow, out savedOffsetHigh);
+                if (getPosStatus == 0)
+                {
+                    selectedPositionType = positionType;
+                    positionTypeResolved = true;
+                    break;
+                }
+
+                if (getPosStatus != ErrorInvalidFunction)
+                {
+                    throw CreateDetailedWin32Exception((int)getPosStatus, "現在位置取得に失敗しました。");
+                }
+            }
+
+            if (!positionTypeResolved)
+            {
+                return null;
+            }
+
+            uint index = 0;
+            while (true)
+            {
+                var status = SetTapePositionStatus(handle, TapeSpaceFilemarks, 0, unchecked((uint)-1), 0);
+                if (status == 0)
+                {
+                    index++;
+                    continue;
+                }
+
+                if (status == ErrorBeginningOfMedia)
+                {
+                    break;
+                }
+
+                throw CreateDetailedWin32Exception((int)status, "現在インデックス取得に失敗しました。");
+            }
+
+            var restoreStatus = SetTapePositionStatus(handle, selectedPositionType, savedPartition, savedOffsetLow, savedOffsetHigh);
+            EnsureTapeStatusSuccess(restoreStatus, "現在位置復元に失敗しました。");
+
+            return index;
+        }
+
+        /// <summary>
+        /// SCSI MODE SELECT(6) で Medium Partition ページ(0x11)を送信し、パーティーション情報を削除する。
+        /// Win32 テープ API でパーティーション解除できないドライブ向けの手段。
+        /// </summary>
+        /// <param name="handle">テープハンドル。</param>
+        /// <exception cref="IOException">DeviceIoControl の失敗、または SCSI ステータスが異常の場合。</exception>
+        private static void ClearPartitionInfoByScsi(SafeFileHandle handle)
+        {
+            var packet = new ScsiPassThroughWithBuffers
+            {
+                Spt = new ScsiPassThrough
+                {
+                    Length = (ushort)Marshal.SizeOf<ScsiPassThrough>(),
+                    CdbLength = 6,
+                    SenseInfoLength = SenseBufferLength,
+                    DataIn = SptDataOut,
+                    DataTransferLength = ModeSelectParameterLength,
+                    TimeOutValue = 120,
+                    DataBufferOffset = Marshal.OffsetOf<ScsiPassThroughWithBuffers>(nameof(ScsiPassThroughWithBuffers.Data)),
+                    SenseInfoOffset = (uint)Marshal.OffsetOf<ScsiPassThroughWithBuffers>(nameof(ScsiPassThroughWithBuffers.Sense)),
+                    Cdb = new byte[16]
+                },
+                Sense = new byte[SenseBufferLength],
+                Data = new byte[ModeSelectParameterLength]
+            };
+
+            packet.Spt.Cdb[0] = ScsiOpModeSelect6;
+            packet.Spt.Cdb[1] = 0x10;
+            packet.Spt.Cdb[4] = ModeSelectParameterLength;
+
+            packet.Data[0] = 0;
+            packet.Data[1] = 0;
+            packet.Data[2] = 0;
+            packet.Data[3] = 0;
+            packet.Data[4] = ScsiPageMediumPartition;
+            packet.Data[5] = 0x06;
+            packet.Data[6] = 0;
+            packet.Data[7] = 0;
+            packet.Data[8] = 0;
+            packet.Data[9] = 0;
+            packet.Data[10] = 0;
+            packet.Data[11] = 0;
+
+            var packetSize = (uint)Marshal.SizeOf<ScsiPassThroughWithBuffers>();
+            var result = DeviceIoControl(
+                handle,
+                IoctlScsiPassThrough,
+                ref packet,
+                packetSize,
+                ref packet,
+                packetSize,
+                out _,
+                nint.Zero);
+
+            EnsureWin32Success(result, "SCSI MODE SELECT に失敗しました。");
+
+            if (packet.Spt.ScsiStatus != 0)
+            {
+                throw new IOException($"SCSIコマンドが失敗しました。ScsiStatus=0x{packet.Spt.ScsiStatus:X2}, Sense={Convert.ToHexString(packet.Sense)}");
+            }
+        }
+
+        /// <summary>GetTapeStatus の戻り値をログ表示用の文字列に変換する。</summary>
+        /// <param name="statusCode">GetTapeStatus の戻り値。</param>
+        /// <returns>状態を表す文字列。</returns>
+        private static string FormatTapeStatus(uint statusCode)
+        {
+            if (statusCode == 0)
+            {
+                return "テープ状態: 正常 (NO_ERROR)";
+            }
+
+            var message = new Win32Exception((int)statusCode).Message;
+            return $"テープ状態: 異常 コード={statusCode} (0x{statusCode:X8}) {message}";
+        }
+
+        /// <summary>ドライブ情報を取得する。</summary>
+        /// <param name="handle">テープハンドル。</param>
+        /// <returns>ドライブ情報。</returns>
+        private static TapeGetDriveParameters GetDriveParameters(SafeFileHandle handle)
+        {
+            var size = (uint)Marshal.SizeOf<TapeGetDriveParameters>();
+            var parameters = new TapeGetDriveParameters();
+            var status = GetTapeParameters(handle, GetTapeDriveInformation, ref size, ref parameters);
+            EnsureTapeStatusSuccess(status, "ドライブ情報の取得に失敗しました。");
+            return parameters;
+        }
+
+        /// <summary>装填されている媒体の情報を取得する。</summary>
+        /// <param name="handle">テープハンドル。</param>
+        /// <returns>媒体情報。</returns>
+        private static TapeGetMediaParameters GetMediaParameters(SafeFileHandle handle)
+        {
+            var size = (uint)Marshal.SizeOf<TapeGetMediaParameters>();
+            var parameters = new TapeGetMediaParameters();
+            var status = GetTapeParameters(handle, GetTapeMediaInformation, ref size, ref parameters);
+            EnsureTapeStatusSuccess(status, "媒体情報の取得に失敗しました。");
+            return parameters;
+        }
+
+        /// <summary>ドライブ情報をログ表示用の文字列に変換する。</summary>
+        /// <param name="parameters">ドライブ情報。</param>
+        /// <returns>ドライブ情報を表す文字列。</returns>
+        private static string FormatDriveParameters(TapeGetDriveParameters parameters)
+        {
+            return
+                "ドライブ情報: " +
+                $"ECC={(parameters.ECC ? "ON" : "OFF")}, " +
+                $"圧縮={(parameters.Compression ? "ON" : "OFF")}, " +
+                $"DataPadding={(parameters.DataPadding ? "ON" : "OFF")}, " +
+                $"Setmarks通知={(parameters.ReportSetmarks ? "ON" : "OFF")}, " +
+                $"BlockSize(既定/最小/最大)={parameters.DefaultBlockSize}/{parameters.MinimumBlockSize}/{parameters.MaximumBlockSize}, " +
+                $"最大パーティーション数={parameters.MaximumPartitionCount}, " +
+                $"FeaturesLow=0x{parameters.FeaturesLow:X8}, FeaturesHigh=0x{parameters.FeaturesHigh:X8}, " +
+                $"EOT警告ゾーン={parameters.EOTWarningZoneSize}";
+        }
+
+        /// <summary>テープ書き込みの WriteFile 呼び出しサイズ統計をログ用文字列に変換する。</summary>
+        /// <param name="statistics">書き込み処理中に集計した統計。</param>
+        /// <returns>回数、最小・最大・合計サイズを含む文字列。</returns>
+        private static string FormatWriteStatistics(TapeWriteStatistics statistics)
+        {
+            var sizeRange = statistics.WriteCallCount == 0
+                ? "最小/最大=該当なし"
+                : $"最小={statistics.MinimumWriteSize:N0} バイト, 最大={statistics.MaximumWriteSize:N0} バイト";
+
+            return $" WriteFile統計: 回数={statistics.WriteCallCount:N0} 回, {sizeRange}, 合計={statistics.TotalBytesWritten:N0} バイト。";
+        }
+
+        /// <summary>現在のドライブ設定を維持したまま、ハードウェア圧縮の有効/無効のみを変更する。</summary>
+        /// <param name="handle">テープハンドル。</param>
+        /// <param name="enable">圧縮を有効にする場合は true。</param>
+        private static void SetDriveCompression(SafeFileHandle handle, bool enable)
+        {
+            var current = GetDriveParameters(handle);
+            var setParameters = new TapeSetDriveParameters
+            {
+                ECC = current.ECC,
+                Compression = enable,
+                DataPadding = current.DataPadding,
+                ReportSetmarks = current.ReportSetmarks,
+                EOTWarningZoneSize = current.EOTWarningZoneSize
+            };
+
+            var size = (uint)Marshal.SizeOf<TapeSetDriveParameters>();
+            var status = SetTapeParameters(handle, SetTapeDriveInformation, ref size, ref setParameters);
+            EnsureTapeStatusSuccess(status, "ドライブ圧縮設定の更新に失敗しました。");
+        }
+
+        /// <summary>ドライブ情報の圧縮状態をログ表示用の文字列に変換する。</summary>
+        /// <param name="parameters">ドライブ情報。</param>
+        /// <returns>圧縮状態を表す文字列。</returns>
+        private static string FormatCompressionState(TapeGetDriveParameters parameters)
+            => $"ドライブ圧縮状態: {(parameters.Compression ? "有効(ON)" : "無効(OFF)")}";
+
+        /// <summary>圧縮状態に合わせてボタンの現在状態表示を更新する。</summary>
+        /// <param name="isEnabled">圧縮が有効なら true。</param>
+        private void UpdateDriveCompressionButton(bool isEnabled)
+        {
+            buttonEnableDriveCompression.Text = $"ドライブ圧縮: {(isEnabled ? "有効(ON)" : "無効(OFF)")}";
+        }
+
+        /// <summary>
+        /// フォルダを tar または tar.gz に変換しながら、一時ファイルを使わず直接テープへストリーミング書き込みする。
+        /// 先頭に有効フラグ付きマジックヘッダを書き込み、完了後に FileMark を1つ書き込む。
+        /// 途中で失敗・キャンセルされた場合は <see cref="RecoverInterruptedArchiveWrite"/> で先頭のマジックヘッダを無効化する。
+        /// </summary>
+        /// <param name="tapeHandle">テープハンドル。</param>
+        /// <param name="sourceDirectoryPath">保存元フォルダ。</param>
+        /// <param name="format">アーカイブ形式。</param>
+        /// <param name="currentFileIndex">書き込み開始位置のファイル Index。中断時の復旧に使用する。</param>
+        /// <param name="bufferSize">テープ書き込みバッファサイズ。</param>
+        /// <param name="progressCallback">進捗通知コールバック。</param>
+        /// <param name="cancellationToken">キャンセルトークン。</param>
+        /// <returns>テープへの WriteFile 呼び出し統計。</returns>
+        /// <exception cref="OperationCanceledException">キャンセルされた場合(復旧処理後に再スロー)。</exception>
+        /// <exception cref="IOException">書き込みが中断された場合、または復旧に失敗した場合。</exception>
+        private static TapeWriteStatistics WriteDirectoryArchiveToTapeStreaming(
+            SafeFileHandle tapeHandle,
+            string sourceDirectoryPath,
+            ArchiveFormat format,
+            uint? currentFileIndex,
+            int bufferSize,
+            Action<long>? progressCallback,
+            CancellationToken cancellationToken)
+        {
+            var useGzip = format == ArchiveFormat.TarGz;
+            var media = GetMediaParameters(tapeHandle);
+            ValidateTapeBufferSize(bufferSize, media.BlockSize);
+            var blockSize = media.BlockSize > 1 ? (int)media.BlockSize : 1;
+            try
+            {
+                using var tapeStream = new TapeWriteStream(tapeHandle, blockSize, bufferSize, progressCallback, cancellationToken);
+                var header = BuildArchiveMagicHeader(format, isValid: true);
+                tapeStream.Write(header, 0, header.Length);
+                if (useGzip)
+                {
+                    using var gzipStream = new GZipStream(tapeStream, CompressionLevel.Optimal, leaveOpen: true);
+                    TarFile.CreateFromDirectory(sourceDirectoryPath, gzipStream, includeBaseDirectory: true);
+                }
+                else
+                {
+                    TarFile.CreateFromDirectory(sourceDirectoryPath, tapeStream, includeBaseDirectory: true);
+                }
+
+                tapeStream.Flush();
+                cancellationToken.ThrowIfCancellationRequested();
+                progressCallback?.Invoke(tapeStream.TotalBytesWritten);
+                WriteSingleFileMark(tapeHandle);
+                return tapeStream.GetWriteStatistics();
+            }
+            catch (Exception ex)
+            {
+                try
+                {
+                    RecoverInterruptedArchiveWrite(tapeHandle, currentFileIndex, format, bufferSize);
+                }
+                catch (Exception recoveryEx)
+                {
+                    throw new IOException("ストリーミング書き込み中断を検知し復旧を試みましたが、復旧に失敗しました。", new AggregateException(ex, recoveryEx));
+                }
+
+                if (ex is OperationCanceledException)
+                {
+                    throw;
+                }
+
+                throw new IOException("ストリーミング書き込み中断を検知したため、FileMark先頭へ戻してマジックナンバーを無効化しました。", ex);
+            }
+        }
+
+        /// <summary>現在のテープパーティション番号とブロック位置を取得する。</summary>
+        /// <param name="handle">テープデバイスハンドル。</param>
+        /// <returns>取得したパーティションとブロック位置。ドライブが位置取得に未対応なら null。</returns>
+        private static (uint Partition, ulong Block, string PositionType)? GetCurrentTapePosition(SafeFileHandle handle)
+        {
+            // GetTapePosition が受け付けるのは ABSOLUTE_POSITION / LOGICAL_POSITION / PSEUDO_LOGICAL_POSITION。
+            // TapeAbsoluteBlock は SetTapePosition 用の値なので、ここでは使用しない。
+            foreach (var (positionType, positionTypeName) in new[]
+            {
+                (TapeLogicalPosition, "Logical"),
+                (TapeAbsolutePosition, "Absolute")
+            })
+            {
+                var status = GetTapePosition(handle, positionType, out var partition, out var offsetLow, out var offsetHigh);
+                if (status == 0)
+                {
+                    var block = ((ulong)offsetHigh << 32) | offsetLow;
+                    return (partition, block, positionTypeName);
+                }
+
+                if (status != ErrorInvalidFunction)
+                {
+                    throw CreateDetailedWin32Exception((int)status, "現在テープ位置の取得に失敗しました。");
+                }
+            }
+
+            return null;
+        }
+
+        /// <summary>現在位置の取得結果をフォーム表示用の文字列に変換する。</summary>
+        /// <param name="handle">テープデバイスハンドル。</param>
+        /// <returns>現在位置の表示文字列。</returns>
+        private static string FormatCurrentTapePosition(SafeFileHandle handle)
+        {
+            var position = GetCurrentTapePosition(handle);
+            return position.HasValue
+                ? $"現在テープ位置: Partition={position.Value.Partition}, Block={position.Value.Block:N0} ({position.Value.PositionType})"
+                : "現在テープ位置: 取得不可 (ドライブが位置取得に未対応)";
+        }
+
+        /// <summary>現在のテープブロックサイズを表示用の文字列に変換する。</summary>
+        /// <param name="handle">テープデバイスハンドル。</param>
+        /// <returns>固定長ブロックのサイズ、または可変長であることを示す文字列。</returns>
+        private static string FormatCurrentTapeBlockSize(SafeFileHandle handle)
+        {
+            var media = GetMediaParameters(handle);
+            return media.BlockSize == 0
+                ? "現在ブロックサイズ: 可変長 (媒体情報のBlockSize=0)"
+                : $"現在ブロックサイズ: 固定長 {media.BlockSize:N0} バイト";
+        }
+
+        /// <summary>UIスレッド上で現在テープ位置を表示する。</summary>
+        /// <param name="positionText">位置表示文字列。</param>
+        private void UpdateTapePositionDisplay(string positionText)
+        {
+            labelTapePosition.Text = positionText;
+        }
+
+        /// <summary>キャンセル不可のテープ操作を実行する。</summary>
+        /// <param name="operationName">ログ・エラー表示用の操作名。</param>
+        /// <param name="writeAccess">書き込み権限でテープを開く場合は true。</param>
+        /// <param name="operation">テープハンドルを受け取り、完了時のログメッセージ(不要なら null)を返す処理。</param>
+        private async Task ExecuteTapeOperationAsync(
+            string operationName,
+            bool writeAccess,
+            Func<SafeFileHandle, string?> operation)
+        {
+            await ExecuteTapeOperationAsync(
+                operationName,
+                writeAccess,
+                (handle, _) => operation(handle),
+                allowCancellation: false);
+        }
+
+        /// <summary>
+        /// テープ操作をバックグラウンドで実行する共通処理。
+        /// 実行中はボタンを無効化し、テープを開いて処理を行い、開始・完了・失敗・キャンセルをログへ出力する。
+        /// 失敗時はエラーダイアログを表示する。
+        /// </summary>
+        /// <param name="operationName">ログ・エラー表示用の操作名。</param>
+        /// <param name="writeAccess">書き込み権限でテープを開く場合は true。</param>
+        /// <param name="operation">テープハンドルとキャンセルトークンを受け取り、完了時のログメッセージ(不要なら null)を返す処理。</param>
+        /// <param name="allowCancellation">true の場合、キャンセルボタンを有効にして中断できるようにする。</param>
+        private async Task ExecuteTapeOperationAsync(
+            string operationName,
+            bool writeAccess,
+            Func<SafeFileHandle, CancellationToken, string?> operation,
+            bool allowCancellation)
+        {
+            CancellationTokenSource? cancellation = null;
+            _activeTapeOperationName = operationName;
+            try
+            {
+                SetButtonsEnabled(false);
+
+                if (allowCancellation)
+                {
+                    cancellation = new CancellationTokenSource();
+                    _activeOperationCancellation = cancellation;
+                    buttonCancelOperation.Enabled = true;
+                }
+
+                AppendLog($"[{DateTime.Now:HH:mm:ss}] {operationName} 開始");
+
+                labelTapePosition.Text = "現在テープ位置: 更新中...";
+                labelTapeBlockSize.Text = "現在ブロックサイズ: 取得中...";
+                var token = cancellation?.Token ?? CancellationToken.None;
+                var operationResult = await Task.Run(() =>
+                {
+                    using var handle = OpenTapeHandle(writeAccess);
+                    var resultMessage = operation(handle, token);
+                    string positionText;
+                    try
+                    {
+                        positionText = FormatCurrentTapePosition(handle);
+                    }
+                    catch (Exception positionException)
+                    {
+                        // 位置取得の失敗で、正常に完了したテープ操作まで失敗扱いにしない。
+                        positionText = $"現在テープ位置: 取得失敗 ({positionException.Message})";
+                    }
+
+                    string blockSizeText;
+                    try
+                    {
+                        blockSizeText = FormatCurrentTapeBlockSize(handle);
+                    }
+                    catch (Exception blockSizeException)
+                    {
+                        // ブロックサイズ取得の失敗で、正常に完了したテープ操作まで失敗扱いにしない。
+                        blockSizeText = $"現在ブロックサイズ: 取得失敗 ({blockSizeException.Message})";
+                    }
+
+                    return (ResultMessage: resultMessage, PositionText: positionText, BlockSizeText: blockSizeText);
+                }, token);
+
+                UpdateTapePositionDisplay(operationResult.PositionText);
+                labelTapeBlockSize.Text = operationResult.BlockSizeText;
+                AppendLog($"[{DateTime.Now:HH:mm:ss}] {operationName} 完了");
+                if (!string.IsNullOrWhiteSpace(operationResult.ResultMessage))
+                {
+                    AppendLog(operationResult.ResultMessage);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                labelTapePosition.Text = "現在テープ位置: 未更新 (操作キャンセル)";
+                labelTapeBlockSize.Text = "現在ブロックサイズ: 未更新 (操作キャンセル)";
+                AppendLog($"[{DateTime.Now:HH:mm:ss}] {operationName} はキャンセルされました。");
+            }
+            catch (Exception ex)
+            {
+                labelTapePosition.Text = "現在テープ位置: 未更新 (操作失敗)";
+                labelTapeBlockSize.Text = "現在ブロックサイズ: 未更新 (操作失敗)";
+                AppendLog($"[{DateTime.Now:HH:mm:ss}] {operationName} 失敗: {ex.Message}");
+                MessageBox.Show(this, ex.Message, operationName, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            finally
+            {
+                if (ReferenceEquals(_activeOperationCancellation, cancellation))
+                {
+                    _activeOperationCancellation = null;
+                }
+
+                cancellation?.Dispose();
+                ResetIoProgress();
+                SetButtonsEnabled(true);
+                _activeTapeOperationName = null;
+            }
+        }
+
+        /// <summary>操作ボタン群の有効/無効を一括で切り替える。キャンセルボタンは常に無効にする。</summary>
+        /// <param name="enabled">有効にする場合は true。</param>
+        private void SetButtonsEnabled(bool enabled)
+        {
+            buttonMoveToStart.Enabled = enabled;
+            buttonMoveToEnd.Enabled = enabled;
+            buttonWriteFile.Enabled = enabled;
+            buttonReadFile.Enabled = enabled;
+            buttonWriteFolderTarGz.Enabled = enabled;
+            buttonRestoreFolderTarGz.Enabled = enabled;
+            buttonEraseTape.Enabled = enabled;
+            buttonGetTapeStatus.Enabled = enabled;
+            buttonEjectTape.Enabled = enabled;
+            buttonRetensionTape.Enabled = enabled;
+            buttonCreatePartition.Enabled = enabled;
+            buttonRemovePartition.Enabled = enabled;
+            buttonGetDriveInfo.Enabled = enabled;
+            buttonScsiClearPartitionInfo.Enabled = enabled;
+            buttonArchiveFormatToggle.Enabled = enabled;
+            buttonEnableDriveCompression.Enabled = enabled;
+            buttonCheckDriveCompression.Enabled = enabled;
+            numericBufferSizeKiB.Enabled = enabled;
+            buttonCancelOperation.Enabled = false;
+        }
+
+        /// <summary>キャンセルボタン押下時、実行中の操作にキャンセルを要求する。</summary>
+        private void buttonCancelOperation_Click(object sender, EventArgs e)
+        {
+            if (_activeOperationCancellation is null)
+            {
+                return;
+            }
+
+            _activeOperationCancellation.Cancel();
+            buttonCancelOperation.Enabled = false;
+            AppendLog($"[{DateTime.Now:HH:mm:ss}] キャンセル要求を送信しました。");
+        }
+
+        /// <summary>ログ欄へ1行追記する。</summary>
+        /// <param name="message">追記するメッセージ。</param>
+        private void AppendLog(string message)
+        {
+            if (textBoxLog.TextLength > 0)
+            {
+                textBoxLog.AppendText(Environment.NewLine);
+            }
+
+            textBoxLog.AppendText(message);
+        }
+
+        /// <summary>ユーザー操作の指示内容を時刻付きでログへ追記する。</summary>
+        /// <param name="instruction">指示内容。</param>
+        private void AppendInstructionLog(string instruction)
+        {
+            AppendLog($"[{DateTime.Now:HH:mm:ss}] 指示: {instruction}");
+        }
+
+        /// <summary>I/O経過時間をストップウォッチ形式で表示する。</summary>
+        private void UpdateIoElapsedLabel()
+        {
+            var elapsed = _ioElapsedStopwatch.Elapsed;
+            labelIoElapsed.Text = $"経過時間: {(int)elapsed.TotalHours:00}:{elapsed.Minutes:00}:{elapsed.Seconds:00}";
+        }
+
+        /// <summary>
+        /// I/O操作の経過時間表示を開始する。
+        /// </summary>
+        private void StartIoElapsedTimer()
+        {
+            _ioElapsedStopwatch.Restart();
+            UpdateIoElapsedLabel();
+            _ioElapsedTimer.Start();
+        }
+
+        /// <summary>
+        /// 転送済みバイト数と前回通知からの転送速度(MiB/s)をログへ出力する進捗通知デリゲートを生成する。
+        /// UI スレッドで生成すること(<see cref="Progress{T}"/> により UI スレッドへ通知される)。
+        /// </summary>
+        /// <param name="label">ログに表示する処理名。</param>
+        /// <returns>累計転送バイト数を受け取る進捗通知デリゲート。</returns>
+        private Action<long> CreateIoProgressReporter(string label, long? totalBytes = null)
+        {
+            var generation = ++_ioProgressGeneration;
+            var hasKnownTotal = totalBytes.HasValue && totalBytes.Value >= 0;
+            progressBarIo.Visible = true;
+            if (hasKnownTotal)
+            {
+                progressBarIo.Style = ProgressBarStyle.Blocks;
+                progressBarIo.Minimum = 0;
+                progressBarIo.Maximum = 1000;
+                progressBarIo.Value = 0;
+                labelIoProgress.Text = $"{label}: 0 / {totalBytes!.Value:N0} バイト (0%)";
+            }
+            else
+            {
+                progressBarIo.Style = ProgressBarStyle.Marquee;
+                labelIoProgress.Text = $"{label}: 転送中 (総量不明)";
+            }
+
+            var stopwatch = Stopwatch.StartNew();
+            long lastTransferredBytes = 0;
+            var lastElapsed = TimeSpan.Zero;
+
+            IProgress<long> progress = new Progress<long>(transferredBytes =>
+            {
+                var elapsed = stopwatch.Elapsed;
+                var deltaBytes = transferredBytes - lastTransferredBytes;
+                var deltaSeconds = (elapsed - lastElapsed).TotalSeconds;
+                var currentSpeedMiBps = deltaSeconds > 0 ? (deltaBytes / deltaSeconds) / (1024d * 1024d) : 0d;
+
+                if (generation == _ioProgressGeneration)
+                {
+                    if (hasKnownTotal)
+                    {
+                        var ratio = totalBytes!.Value == 0
+                            ? 1d
+                            : Math.Clamp((double)transferredBytes / totalBytes.Value, 0d, 1d);
+                        progressBarIo.Value = Math.Clamp((int)Math.Round(ratio * progressBarIo.Maximum), progressBarIo.Minimum, progressBarIo.Maximum);
+                        labelIoProgress.Text = $"{label}: {transferredBytes:N0} / {totalBytes.Value:N0} バイト ({ratio:P0})";
+                    }
+                    else
+                    {
+                        labelIoProgress.Text = $"{label}: {transferredBytes:N0} バイト転送中 (総量不明)";
+                    }
+                }
+
+                AppendLog($"[{DateTime.Now:HH:mm:ss}] 入出力状況({label}): {transferredBytes:N0} バイト, 現在速度={currentSpeedMiBps:F2} MiB/s");
+
+                lastTransferredBytes = transferredBytes;
+                lastElapsed = elapsed;
+            });
+
+            return transferredBytes => progress.Report(transferredBytes);
+        }
+
+        /// <summary>
+        /// 任意の状況メッセージをログへ出力する通知デリゲートを生成する。
+        /// UI スレッドで生成すること(<see cref="Progress{T}"/> により UI スレッドへ通知される)。
+        /// </summary>
+        /// <param name="label">ログに表示する処理名。</param>
+        /// <returns>状況メッセージを受け取る通知デリゲート。</returns>
+        private Action<string> CreateIoStatusReporter(string label)
+        {
+            var generation = _ioProgressGeneration;
+            IProgress<string> progress = new Progress<string>(message =>
+            {
+                if (generation == _ioProgressGeneration)
+                {
+                    labelIoProgress.Text = $"{label}: {message}";
+                }
+
+                AppendLog($"[{DateTime.Now:HH:mm:ss}] 入出力状況({label}): {message}");
+            });
+
+            return message => progress.Report(message);
+        }
+
+        /// <summary>テープ操作終了後、経過時間計測を停止し、進捗バーを待機状態へ戻す。</summary>
+        private void ResetIoProgress()
+        {
+            _ioElapsedTimer.Stop();
+            UpdateIoElapsedLabel();
+            _ioProgressGeneration++;
+            progressBarIo.Style = ProgressBarStyle.Blocks;
+            progressBarIo.Minimum = 0;
+            progressBarIo.Maximum = 1000;
+            progressBarIo.Value = 0;
+            progressBarIo.Visible = false;
+            labelIoProgress.Text = "入出力進捗: 待機中";
+        }
+
+        /// <summary>選択中のアーカイブ形式の表示名("tar.gz" または "tar")を取得する。</summary>
+        private string GetArchiveFormatName() => _selectedArchiveFormat == ArchiveFormat.TarGz ? "tar.gz" : "tar";
+
+        /// <summary>選択中のアーカイブ形式が gzip 圧縮を使うかどうかを取得する。現在は未使用。</summary>
+        private bool UseGzipForArchive() => _selectedArchiveFormat == ArchiveFormat.TarGz;
+
+        /// <summary>アーカイブ形式トグルボタンの表示を選択中の形式に合わせて更新する。</summary>
+        private void UpdateArchiveFormatToggleButtonText()
+        {
+            buttonArchiveFormatToggle.Text = $"アーカイブ形式: {GetArchiveFormatName()}";
+        }
+
+        /// <summary>アーカイブ形式トグルボタン押下時、tar.gz と tar を切り替える。</summary>
+        private void buttonArchiveFormatToggle_Click(object sender, EventArgs e)
+        {
+            _selectedArchiveFormat = _selectedArchiveFormat == ArchiveFormat.TarGz ? ArchiveFormat.Tar : ArchiveFormat.TarGz;
+            UpdateArchiveFormatToggleButtonText();
+            AppendLog($"[{DateTime.Now:HH:mm:ss}] アーカイブ形式を {GetArchiveFormatName()} に切り替えました。");
+        }
+
+        /// <summary>「指定Index先頭へ移動」押下時、巻き戻してから指定 Index のファイル先頭へ移動する。</summary>
+        private async void buttonMoveToStart_Click(object sender, EventArgs e)
+        {
+            var fileIndex = (uint)numericFileIndex.Value;
+            var driveIndex = (uint)numericDriveIndex.Value;
+            AppendInstructionLog($"ドライブ {driveIndex} の Index {fileIndex} 先頭へ移動");
+            await ExecuteTapeOperationAsync(
+                "指定Index先頭へ移動",
+                false,
+                handle =>
+                {
+                    RewindTape(handle);
+                    if (fileIndex > 0)
+                    {
+                        MoveByFileMarks(handle, fileIndex);
+                    }
+
+                    return $"Index {fileIndex} の先頭へ移動しました。";
+                });
+        }
+
+        /// <summary>「指定Index終端へ移動」押下時、巻き戻してから指定 Index の直後の FileMark の後ろ(次ファイルの先頭)へ移動する。</summary>
+        private async void buttonMoveToEnd_Click(object sender, EventArgs e)
+        {
+            var fileIndex = (uint)numericFileIndex.Value;
+            var driveIndex = (uint)numericDriveIndex.Value;
+            AppendInstructionLog($"ドライブ {driveIndex} の Index {fileIndex} 終端へ移動");
+            await ExecuteTapeOperationAsync(
+                "指定Index終端へ移動",
+                false,
+                handle =>
+                {
+                    RewindTape(handle);
+                    MoveByFileMarks(handle, fileIndex + 1);
+                    return $"Index {fileIndex} の終端へ移動しました。";
+                });
+        }
+
+        /// <summary>
+        /// 「現在位置へファイル書き込み」押下時、選択したファイルを現在位置へ書き込み、FileMark を付与する。
+        /// キャンセル可能。
+        /// </summary>
+        private async void buttonWriteFile_Click(object sender, EventArgs e)
+        {
+            var driveIndex = (uint)numericDriveIndex.Value;
+            AppendInstructionLog($"ドライブ {driveIndex} の現在位置へファイル書き込み");
+
+            using var dialog = new OpenFileDialog
+            {
+                Title = "テープへ書き込むファイルを選択",
+                Filter = "すべてのファイル (*.*)|*.*"
+            };
+
+            if (dialog.ShowDialog(this) != DialogResult.OK)
+            {
+                AppendLog($"[{DateTime.Now:HH:mm:ss}] ファイル選択がキャンセルされました。");
+                return;
+            }
+
+            var filePath = dialog.FileName;
+            var bufferSize = (int)numericBufferSizeKiB.Value * 1024;
+            StartIoElapsedTimer();
+            var ioProgress = CreateIoProgressReporter("ファイル書き込み", new FileInfo(filePath).Length);
+            AppendLog($"[{DateTime.Now:HH:mm:ss}] 書き込み元: {filePath}, バッファサイズ: {bufferSize:N0} バイト");
+            await ExecuteTapeOperationAsync(
+                "現在位置へファイル書き込み",
+                true,
+                (handle, cancellationToken) =>
+                {
+                    var media = GetMediaParameters(handle);
+                    var writeStatistics = WriteHostFileToTape(handle, filePath, bufferSize, ioProgress, cancellationToken);
+                    return $"媒体BlockSize={media.BlockSize:N0} バイト, {Path.GetFileName(filePath)} を {writeStatistics.TotalBytesWritten:N0} バイト書き込みました。{FormatWriteStatistics(writeStatistics)}";
+                },
+                allowCancellation: true);
+        }
+
+        /// <summary>「現在位置からファイル読み込み」押下時、現在位置から次の FileMark までのデータを選択したファイルへ保存する。</summary>
+        private async void buttonReadFile_Click(object sender, EventArgs e)
+        {
+            var driveIndex = (uint)numericDriveIndex.Value;
+            AppendInstructionLog($"ドライブ {driveIndex} の現在位置からファイル読み込み");
+
+            using var dialog = new SaveFileDialog
+            {
+                Title = "テープから読み込んだデータの保存先",
+                Filter = "すべてのファイル (*.*)|*.*",
+                FileName = $"tape_{DateTime.Now:yyyyMMdd_HHmmss}.bin"
+            };
+
+            if (dialog.ShowDialog(this) != DialogResult.OK)
+            {
+                AppendLog($"[{DateTime.Now:HH:mm:ss}] 保存先選択がキャンセルされました。");
+                return;
+            }
+
+            var filePath = dialog.FileName;
+            var bufferSize = (int)numericBufferSizeKiB.Value * 1024;
+            StartIoElapsedTimer();
+            var ioProgress = CreateIoProgressReporter("ファイル読み込み");
+            AppendLog($"[{DateTime.Now:HH:mm:ss}] 読み込み保存先: {filePath}, バッファサイズ: {bufferSize:N0} バイト");
+            await ExecuteTapeOperationAsync(
+                "現在位置からファイル読み込み",
+                false,
+                (handle, cancellationToken) =>
+                {
+                    var media = GetMediaParameters(handle);
+                    var readBytes = ReadTapeToHostFile(handle, filePath, bufferSize, ioProgress, cancellationToken);
+                    return $"媒体BlockSize={media.BlockSize:N0} バイト, {Path.GetFileName(filePath)} へ {readBytes:N0} バイト保存しました。";
+                },
+                allowCancellation: true);
+        }
+
+        /// <summary>「テープをイジェクト」押下時、テープをアンロードする。</summary>
+        private async void buttonEjectTape_Click(object sender, EventArgs e)
+        {
+            var driveIndex = (uint)numericDriveIndex.Value;
+            AppendInstructionLog($"ドライブ {driveIndex} のテープをイジェクト");
+            await ExecuteTapeOperationAsync(
+                "テープイジェクト",
+                true,
+                handle =>
+                {
+                    var status = PrepareTape(handle, TapeUnload, false);
+                    EnsureTapeStatusSuccess(status, "テープのイジェクトに失敗しました。");
+                    return "テープをイジェクトしました。";
+                });
+        }
+
+        /// <summary>「テープをリテンション」押下時、テープの張力を調整する。</summary>
+        private async void buttonRetensionTape_Click(object sender, EventArgs e)
+        {
+            var driveIndex = (uint)numericDriveIndex.Value;
+            AppendInstructionLog($"ドライブ {driveIndex} のテープをリテンション");
+            await ExecuteTapeOperationAsync(
+                "テープリテンション",
+                true,
+                handle =>
+                {
+                    var status = PrepareTape(handle, TapeTension, false);
+                    EnsureTapeStatusSuccess(status, "テープのリテンションに失敗しました。");
+                    return "テープのリテンションが完了しました。";
+                });
+        }
+
+        /// <summary>「テープ全体を消去」押下時、選択した消去方式で確認後にテープ全体を消去する。</summary>
+        private async void buttonEraseTape_Click(object sender, EventArgs e)
+        {
+            if (comboBoxEraseType.SelectedIndex < 0)
+            {
+                AppendLog($"[{DateTime.Now:HH:mm:ss}] 消去方式が未選択です。");
+                MessageBox.Show(this, "消去方式を選択してください。", "テープ消去", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            var eraseType = comboBoxEraseType.SelectedIndex == 1 ? TapeEraseLong : TapeEraseShort;
+            var eraseTypeName = comboBoxEraseType.SelectedIndex == 1 ? "ロング消去" : "ショート消去";
+            var driveIndex = (uint)numericDriveIndex.Value;
+            AppendInstructionLog($"ドライブ {driveIndex} を {eraseTypeName} でテープ全体消去");
+
+            var confirm = MessageBox.Show(
+                this,
+                $"テープ全体を{eraseTypeName}します。実行しますか？",
+                "テープ消去の確認",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning,
+                MessageBoxDefaultButton.Button2);
+
+            if (confirm != DialogResult.Yes)
+            {
+                AppendLog($"[{DateTime.Now:HH:mm:ss}] テープ消去はキャンセルされました。");
+                return;
+            }
+
+            await ExecuteTapeOperationAsync(
+                "テープ全体消去",
+                true,
+                handle =>
+                {
+                    EraseWholeTape(handle, eraseType);
+                    return $"{eraseTypeName}を実行しました。";
+                });
+        }
+
+        /// <summary>「テープ状態を取得」押下時、ドライブ状態と現在のファイル Index をログへ出力する。</summary>
+        private async void buttonGetTapeStatus_Click(object sender, EventArgs e)
+        {
+            var driveIndex = (uint)numericDriveIndex.Value;
+            AppendInstructionLog($"ドライブ {driveIndex} のテープ状態取得");
+
+            await ExecuteTapeOperationAsync(
+                "テープ状態取得",
+                false,
+                handle =>
+                {
+                    var statusCode = GetTapeStatus(handle);
+                    var index = GetCurrentFileMarkIndex(handle);
+                    var indexText = index.HasValue ? index.Value.ToString() : "取得不可(ドライブ未対応)";
+                    return $"{FormatTapeStatus(statusCode)}, 現在Index={indexText}";
+                });
+        }
+
+        /// <summary>「パーティーション作成」押下時、確認後に指定サイズの P0 と残り領域の P1 を作成する。</summary>
+        private async void buttonCreatePartition_Click(object sender, EventArgs e)
+        {
+            var driveIndex = (uint)numericDriveIndex.Value;
+            var firstPartitionSizeMb = (uint)numericPartitionSizeMb.Value;
+            AppendInstructionLog($"ドライブ {driveIndex} を固定サイズでパーティーション作成 (P0={firstPartitionSizeMb}MB)");
+
+            var confirm = MessageBox.Show(
+                this,
+                $"固定サイズでパーティーションを作成します。\nP0={firstPartitionSizeMb}MB, P1=残り領域\n実行しますか？",
+                "パーティーション作成の確認",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning,
+                MessageBoxDefaultButton.Button2);
+
+            if (confirm != DialogResult.Yes)
+            {
+                AppendLog($"[{DateTime.Now:HH:mm:ss}] パーティーション作成はキャンセルされました。");
+                return;
+            }
+
+            await ExecuteTapeOperationAsync(
+                "パーティーション作成",
+                true,
+                handle =>
+                {
+                    CreateFixedPartitions(handle, firstPartitionSizeMb);
+                    return $"固定サイズパーティーションを作成しました (P0={firstPartitionSizeMb}MB, P1=残り領域)。";
+                });
+        }
+
+        /// <summary>「パーティーション解除」押下時、確認後に1パーティーションへ再構成する。</summary>
+        private async void buttonRemovePartition_Click(object sender, EventArgs e)
+        {
+            var driveIndex = (uint)numericDriveIndex.Value;
+            AppendInstructionLog($"ドライブ {driveIndex} のパーティーション解除 (1パーティーションへ再構成)");
+
+            var confirm = MessageBox.Show(
+                this,
+                "パーティーションを解除し、1つのパーティーションへ再構成します。実行しますか？",
+                "パーティーション解除の確認",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning,
+                MessageBoxDefaultButton.Button2);
+
+            if (confirm != DialogResult.Yes)
+            {
+                AppendLog($"[{DateTime.Now:HH:mm:ss}] パーティーション解除はキャンセルされました。");
+                return;
+            }
+
+            await ExecuteTapeOperationAsync(
+                "パーティーション解除",
+                true,
+                handle =>
+                {
+                    RemovePartitions(handle);
+                    return "パーティーションを解除し、1パーティーションへ再構成しました。";
+                });
+        }
+
+        /// <summary>「ドライブ情報を取得」押下時、ドライブ情報をログへ出力する。</summary>
+        private async void buttonGetDriveInfo_Click(object sender, EventArgs e)
+        {
+            var driveIndex = (uint)numericDriveIndex.Value;
+            AppendInstructionLog($"ドライブ {driveIndex} のドライブ情報取得");
+
+            await ExecuteTapeOperationAsync(
+                "ドライブ情報取得",
+                false,
+                handle =>
+                {
+                    var parameters = GetDriveParameters(handle);
+                    return FormatDriveParameters(parameters);
+                });
+        }
+
+        /// <summary>ドライブ圧縮ボタン押下時、現在の圧縮状態を反転してボタン表示とログを更新する。</summary>
+        private async void buttonEnableDriveCompression_Click(object sender, EventArgs e)
+        {
+            var driveIndex = (uint)numericDriveIndex.Value;
+            AppendInstructionLog($"ドライブ {driveIndex} の圧縮状態を切り替え");
+            bool? updatedCompression = null;
+
+            await ExecuteTapeOperationAsync(
+                "ドライブ圧縮状態切り替え",
+                true,
+                handle =>
+                {
+                    var current = GetDriveParameters(handle);
+                    SetDriveCompression(handle, !current.Compression);
+                    var updated = GetDriveParameters(handle);
+                    updatedCompression = updated.Compression;
+                    return $"{FormatCompressionState(updated)} に切り替えました。";
+                });
+
+            if (updatedCompression.HasValue)
+            {
+                UpdateDriveCompressionButton(updatedCompression.Value);
+            }
+        }
+
+        /// <summary>「ドライブ圧縮状態を確認」押下時、ハードウェア圧縮の有効/無効をログとボタンへ反映する。</summary>
+        private async void buttonCheckDriveCompression_Click(object sender, EventArgs e)
+        {
+            var driveIndex = (uint)numericDriveIndex.Value;
+            AppendInstructionLog($"ドライブ {driveIndex} の圧縮機能状態確認");
+
+            bool? compressionEnabled = null;
+            await ExecuteTapeOperationAsync(
+                "ドライブ圧縮状態確認",
+                false,
+                handle =>
+                {
+                    var parameters = GetDriveParameters(handle);
+                    compressionEnabled = parameters.Compression;
+                    return FormatCompressionState(parameters);
+                });
+
+            if (compressionEnabled.HasValue)
+            {
+                UpdateDriveCompressionButton(compressionEnabled.Value);
+            }
+        }
+
+        /// <summary>「SCSIでパーティーション情報削除」押下時、確認後に SCSI MODE SELECT でパーティーション情報を削除する。</summary>
+        private async void buttonScsiClearPartitionInfo_Click(object sender, EventArgs e)
+        {
+            var driveIndex = (uint)numericDriveIndex.Value;
+            AppendInstructionLog($"ドライブ {driveIndex} でSCSI MODE SELECTによりパーティーション情報削除");
+
+            var confirm = MessageBox.Show(
+                this,
+                "SCSIレベルでパーティーション情報を削除します。実行しますか？",
+                "SCSIパーティーション情報削除の確認",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning,
+                MessageBoxDefaultButton.Button2);
+
+            if (confirm != DialogResult.Yes)
+            {
+                AppendLog($"[{DateTime.Now:HH:mm:ss}] SCSIパーティーション情報削除はキャンセルされました。");
+                return;
+            }
+
+            await ExecuteTapeOperationAsync(
+                "SCSIパーティーション情報削除",
+                true,
+                handle =>
+                {
+                    ClearPartitionInfoByScsi(handle);
+                    return "SCSI MODE SELECTでパーティーション情報削除を実行しました。";
+                });
+        }
+
+        /// <summary>
+        /// 「フォルダをアーカイブ化して現在位置へ保存」押下時、選択したフォルダを選択中の形式でアーカイブ化し、
+        /// 現在位置へストリーミング書き込みする。中断時の復旧位置には画面のファイル Index を使用する。キャンセル可能。
+        /// </summary>
+        private async void buttonWriteFolderTarGz_Click(object sender, EventArgs e)
+        {
+            var driveIndex = (uint)numericDriveIndex.Value;
+            var archiveFormat = GetArchiveFormatName();
+            AppendInstructionLog($"ドライブ {driveIndex} の現在位置へフォルダを{archiveFormat}化して保存");
+
+            using var dialog = new FolderBrowserDialog
+            {
+                Description = "テープへ保存するフォルダを選択してください",
+                UseDescriptionForTitle = true,
+                ShowNewFolderButton = false
+            };
+
+            if (dialog.ShowDialog(this) != DialogResult.OK)
+            {
+                AppendLog($"[{DateTime.Now:HH:mm:ss}] フォルダ選択がキャンセルされました。");
+                return;
+            }
+
+            var sourceDirectoryPath = dialog.SelectedPath;
+            var bufferSize = (int)numericBufferSizeKiB.Value * 1024;
+            var currentFileIndex = (uint)numericFileIndex.Value;
+            var selectedArchiveFormat = _selectedArchiveFormat;
+            StartIoElapsedTimer();
+            var ioProgress = CreateIoProgressReporter("アーカイブ保存");
+            var ioStatus = CreateIoStatusReporter("アーカイブ保存");
+            AppendLog($"[{DateTime.Now:HH:mm:ss}] 保存元フォルダ: {sourceDirectoryPath}, バッファサイズ: {bufferSize:N0} バイト");
+
+            await ExecuteTapeOperationAsync(
+                "フォルダアーカイブ保存",
+                true,
+                (handle, cancellationToken) =>
+                {
+                    var media = GetMediaParameters(handle);
+                    ioStatus($"媒体BlockSize={media.BlockSize:N0} バイト");
+                    ioStatus($"変換開始 形式={archiveFormat}");
+                    var writeStatistics = selectedArchiveFormat == ArchiveFormat.Tar
+                        ? WriteMultiVolumeTarArchive(
+                            handle,
+                            sourceDirectoryPath,
+                            bufferSize,
+                            ioProgress,
+                            volume => RequestNextTape(volume, "tar保存"),
+                            cancellationToken)
+                        : WriteDirectoryArchiveToTapeStreaming(handle, sourceDirectoryPath, selectedArchiveFormat, currentFileIndex, bufferSize, ioProgress, cancellationToken);
+                    ioStatus(selectedArchiveFormat == ArchiveFormat.Tar ? "tar書き込み完了" : "FileMark書き込み開始");
+                    return $"{Path.GetFileName(sourceDirectoryPath)} を{archiveFormat}化して {writeStatistics.TotalBytesWritten:N0} バイト書き込みました。{FormatWriteStatistics(writeStatistics)}";
+                },
+                allowCancellation: true);
+        }
+
+        /// <summary>
+        /// 「現在位置からアーカイブを読み出してフォルダ復元」押下時、現在位置から次の FileMark までを一時ファイルへ読み出し、
+        /// 形式を判別して選択したフォルダへ展開する。一時ファイルは処理後に削除する。キャンセル可能。
+        /// </summary>
+        private async void buttonRestoreFolderTarGz_Click(object sender, EventArgs e)
+        {
+            var driveIndex = (uint)numericDriveIndex.Value;
+            AppendInstructionLog($"ドライブ {driveIndex} の現在位置からtar.gzを読み出してフォルダ復元");
+
+            using var dialog = new FolderBrowserDialog
+            {
+                Description = "復元先フォルダを選択してください",
+                UseDescriptionForTitle = true,
+                ShowNewFolderButton = true
+            };
+
+            if (dialog.ShowDialog(this) != DialogResult.OK)
+            {
+                AppendLog($"[{DateTime.Now:HH:mm:ss}] 復元先フォルダ選択がキャンセルされました。");
+                return;
+            }
+
+            var destinationDirectoryPath = dialog.SelectedPath;
+            var bufferSize = (int)numericBufferSizeKiB.Value * 1024;
+            StartIoElapsedTimer();
+            var ioProgress = CreateIoProgressReporter("アーカイブ復元");
+            var ioStatus = CreateIoStatusReporter("アーカイブ復元");
+            AppendLog($"[{DateTime.Now:HH:mm:ss}] 復元先フォルダ: {destinationDirectoryPath}, バッファサイズ: {bufferSize:N0} バイト");
+
+            await ExecuteTapeOperationAsync(
+                "アーカイブフォルダ復元",
+                false,
+                (handle, cancellationToken) =>
+                {
+                    var media = GetMediaParameters(handle);
+                    ioStatus($"媒体BlockSize={media.BlockSize:N0} バイト");
+                    var tempArchivePath = Path.Combine(Path.GetTempPath(), $"SasahosoftTape_Restore_{Guid.NewGuid():N}.tmp");
+
+                    try
+                    {
+                        ioStatus("テープ読み出し開始");
+                        var readBytes = ReadArchiveFromTape(
+                            handle,
+                            tempArchivePath,
+                            bufferSize,
+                            ioProgress,
+                            volume => RequestNextTape(volume, "アーカイブ復元"),
+                            cancellationToken);
+                        ioStatus("展開開始");
+                        var detectedFormat = ExtractArchiveToDirectory(tempArchivePath, destinationDirectoryPath);
+                        ioStatus("展開完了");
+                        return $"{detectedFormat}データを {readBytes:N0} バイト読み出してフォルダへ復元しました。";
+                    }
+                    finally
+                    {
+                        DeleteTemporaryFileIfExists(tempArchivePath);
+                    }
+                },
+                allowCancellation: true);
+        }
+
+        /// <summary>
+        /// アーカイブファイルの形式を判別し、指定フォルダへ展開する(既存ファイルは上書き)。
+        /// マジックヘッダがあればその形式を優先し、無効フラグ付きの場合は展開を中止する。
+        /// </summary>
+        /// <param name="archivePath">アーカイブファイルのパス。</param>
+        /// <param name="destinationDirectoryPath">展開先フォルダ。存在しない場合は作成する。</param>
+        /// <returns>展開した形式の表示名("tar.gz" または "tar")。</returns>
+        /// <exception cref="InvalidDataException">無効化されたアーカイブ、または tar/tar.gz として展開できない場合。</exception>
+        private static string ExtractArchiveToDirectory(string archivePath, string destinationDirectoryPath)
+        {
+            Directory.CreateDirectory(destinationDirectoryPath);
+            var detectedFormat = DetectArchiveFormat(archivePath);
+
+            try
+            {
+                using var inputStream = File.OpenRead(archivePath);
+                if (TryReadArchiveMagicHeader(inputStream, out var headerFormat, out var isValid))
+                {
+                    if (!isValid)
+                    {
+                        throw new InvalidDataException("読み出しデータはキャンセル済みアーカイブとして無効化されています。復元を停止します。");
+                    }
+
+                    detectedFormat = headerFormat;
+                }
+
+                if (detectedFormat == ArchiveFormat.TarGz)
+                {
+                    using var gzipStream = new GZipStream(inputStream, CompressionMode.Decompress);
+                    TarFile.ExtractToDirectory(gzipStream, destinationDirectoryPath, overwriteFiles: true);
+                    return "tar.gz";
+                }
+
+                TarFile.ExtractToDirectory(inputStream, destinationDirectoryPath, overwriteFiles: true);
+                return "tar";
+            }
+            catch (Exception ex)
+            {
+                throw new InvalidDataException("読み出しデータは有効な tar/tar.gz 形式ではありません。復元を停止します。", ex);
+            }
+        }
+
+        /// <summary>
+        /// アーカイブファイルの形式を判別する。
+        /// マジックヘッダ → gzip シグネチャ(1F 8B) → tar ヘッダ(全ゼロ、または "ustar" シグネチャ)の順に判定する。
+        /// </summary>
+        /// <param name="archivePath">アーカイブファイルのパス。</param>
+        /// <returns>判別した形式。</returns>
+        /// <exception cref="InvalidDataException">無効化されたアーカイブ、または tar/tar.gz と判別できない場合。</exception>
+        private static ArchiveFormat DetectArchiveFormat(string archivePath)
+        {
+            using var stream = File.OpenRead(archivePath);
+
+            if (TryReadArchiveMagicHeader(stream, out var headerFormat, out var isValid))
+            {
+                if (!isValid)
+                {
+                    throw new InvalidDataException("読み出しデータはキャンセル済みアーカイブとして無効化されています。復元を停止します。");
+                }
+
+                return headerFormat;
+            }
+
+            Span<byte> magic = stackalloc byte[2];
+            if (stream.Read(magic) == 2 && magic[0] == 0x1F && magic[1] == 0x8B)
+            {
+                return ArchiveFormat.TarGz;
+            }
+
+            stream.Position = 0;
+            var header = new byte[512];
+            var read = stream.Read(header, 0, header.Length);
+            if (read < header.Length)
+            {
+                throw new InvalidDataException("読み出しデータは tar/tar.gz 形式ではありません。復元を停止します。");
+            }
+
+            var isZeroHeader = true;
+            for (var i = 0; i < header.Length; i++)
+            {
+                if (header[i] != 0)
+                {
+                    isZeroHeader = false;
+                    break;
+                }
+            }
+            if (isZeroHeader)
+            {
+                return ArchiveFormat.Tar;
+            }
+
+            var signature = Encoding.ASCII.GetString(header, 257, 5);
+            if (signature == "ustar")
+            {
+                return ArchiveFormat.Tar;
+            }
+
+            throw new InvalidDataException("読み出しデータは tar/tar.gz 形式ではありません。復元を停止します。");
+        }
+
+        /// <summary>一時ファイルが存在すれば削除する。削除時の例外は無視する。</summary>
+        /// <param name="filePath">削除するファイルのパス。</param>
+        private static void DeleteTemporaryFileIfExists(string filePath)
+        {
+            try
+            {
+                if (File.Exists(filePath))
+                {
+                    File.Delete(filePath);
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        /// <summary>固定ブロック媒体の入出力サイズがブロック境界に合っていることを確認する。</summary>
+        private static void ValidateTapeBufferSize(int bufferSize, uint blockSize)
+        {
+            if (blockSize > 1 && (bufferSize < blockSize || bufferSize % blockSize != 0))
+            {
+                throw new ArgumentException($"バッファサイズ {bufferSize:N0} バイトは、媒体BlockSize {blockSize:N0} バイト以上の整数倍にしてください。");
+            }
+        }
+
+        /// <summary>
+        /// ホスト上のファイルをテープの現在位置へ書き込み、最後に FileMark を1つ書き込む。
+        /// 末尾の端数はブロックサイズまでゼロ埋めされる。
+        /// </summary>
+        /// <param name="tapeHandle">テープハンドル。</param>
+        /// <param name="sourcePath">書き込み元ファイルのパス。</param>
+        /// <param name="bufferSize">テープ書き込みバッファサイズ。</param>
+        /// <param name="progressCallback">進捗通知コールバック。不要なら null。</param>
+        /// <param name="cancellationToken">キャンセルトークン。</param>
+        /// <returns>テープへの WriteFile 呼び出し統計。</returns>
+        private static TapeWriteStatistics WriteHostFileToTape(
+            SafeFileHandle tapeHandle,
+            string sourcePath,
+            int bufferSize,
+            Action<long>? progressCallback,
+            CancellationToken cancellationToken)
+        {
+            using var source = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            var media = GetMediaParameters(tapeHandle);
+            ValidateTapeBufferSize(bufferSize, media.BlockSize);
+            var blockSize = media.BlockSize > 1 ? (int)media.BlockSize : 1;
+
+            using var tapeStream = new TapeWriteStream(tapeHandle, blockSize, bufferSize, progressCallback, cancellationToken);
+            source.CopyTo(tapeStream);
+            tapeStream.Flush();
+            cancellationToken.ThrowIfCancellationRequested();
+            progressCallback?.Invoke(tapeStream.TotalBytesWritten);
+
+            WriteSingleFileMark(tapeHandle);
+            return tapeStream.GetWriteStatistics();
+        }
+
+        /// <summary>
+        /// テープの現在位置から FileMark・データ終端・媒体終端のいずれかに達するまで読み込み、ホスト上のファイルへ保存する。
+        /// </summary>
+        /// <param name="tapeHandle">テープハンドル。</param>
+        /// <param name="destinationPath">保存先ファイルのパス(既存の場合は上書き)。</param>
+        /// <param name="bufferSize">テープ読み出しバッファサイズ。</param>
+        /// <param name="progressCallback">進捗通知コールバック。不要なら null。</param>
+        /// <param name="cancellationToken">キャンセルトークン。</param>
+        /// <returns>読み込んだバイト数。</returns>
+        /// <exception cref="Win32Exception">終端以外の理由で読み込みに失敗した場合。</exception>
+        private static long ReadTapeToHostFile(
+            SafeFileHandle tapeHandle,
+            string destinationPath,
+            int bufferSize,
+            Action<long>? progressCallback = null,
+            CancellationToken cancellationToken = default)
+        {
+            var media = GetMediaParameters(tapeHandle);
+            ValidateTapeBufferSize(bufferSize, media.BlockSize);
+            using var destination = new FileStream(destinationPath, FileMode.Create, FileAccess.Write, FileShare.None);
+            var buffer = new byte[bufferSize];
+            long totalRead = 0;
+            long nextReportBytes = IoProgressReportIntervalBytes;
+
+            while (true)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var readResult = ReadFile(tapeHandle, buffer, (uint)buffer.Length, out var bytesRead, nint.Zero);
+                if (readResult)
+                {
+                    if (bytesRead == 0)
+                    {
+                        break;
+                    }
+
+                    destination.Write(buffer, 0, (int)bytesRead);
+                    totalRead += bytesRead;
+                    if (progressCallback is not null)
+                    {
+                        while (totalRead >= nextReportBytes)
+                        {
+                            progressCallback(totalRead);
+                            nextReportBytes += IoProgressReportIntervalBytes;
+                        }
+                    }
+                    continue;
+                }
+
+                var error = Marshal.GetLastWin32Error();
+                if (bytesRead > 0)
+                {
+                    destination.Write(buffer, 0, (int)bytesRead);
+                    totalRead += bytesRead;
+                    if (progressCallback is not null)
+                    {
+                        while (totalRead >= nextReportBytes)
+                        {
+                            progressCallback(totalRead);
+                            nextReportBytes += IoProgressReportIntervalBytes;
+                        }
+                    }
+                }
+
+                if (error == ErrorFilemarkDetected || error == ErrorNoDataDetected || error == ErrorEndOfMedia)
+                {
+                    break;
+                }
+
+                throw new Win32Exception(error, "テープからの読み込みに失敗しました。");
+            }
+
+            progressCallback?.Invoke(totalRead);
+            return totalRead;
+        }
+    }
+}

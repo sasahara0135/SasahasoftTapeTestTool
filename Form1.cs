@@ -75,6 +75,7 @@ namespace SasahasoftTapeTestTool
         /// <summary>アーカイブ先頭に付与する独自マジックヘッダのバイト数。</summary>
         private const int ArchiveMagicHeaderLength = 16;
 
+
         /// <summary>Win32 エラー: FileMark を検出した (ERROR_FILEMARK_DETECTED)。読み込み終了判定に使用。</summary>
         private const int ErrorFilemarkDetected = 1101;
         /// <summary>Win32 エラー: テープ先頭(BOM)に到達した (ERROR_BEGINNING_OF_MEDIA)。現在 Index 算出の終了判定に使用。</summary>
@@ -85,6 +86,7 @@ namespace SasahasoftTapeTestTool
         private const int ErrorEndOfMedia = 1100;
         /// <summary>Win32 エラー: ドライブが要求機能に未対応 (ERROR_INVALID_FUNCTION)。代替手段へのフォールバック判定に使用。</summary>
         private const int ErrorInvalidFunction = 1;
+
 
         /// <summary>フォルダ保存時に使用するアーカイブ形式。画面のトグルボタンで切り替える。</summary>
         private ArchiveFormat _selectedArchiveFormat = ArchiveFormat.TarGz;
@@ -126,6 +128,8 @@ namespace SasahasoftTapeTestTool
             comboBoxEraseType.SelectedIndex = 0;
             UpdateArchiveFormatToggleButtonText();
             buttonEnableDriveCompression.Text = "ドライブ圧縮: 状態未確認";
+            numericDriveIndex.ValueChanged += (_, _) => buttonEnableDriveCompression.Text = "ドライブ圧縮: 状態未確認";
+            Shown += buttonCheckDriveCompression_Click;
             _ioElapsedTimer.Tick += (_, _) => UpdateIoElapsedLabel();
         }
 
@@ -228,7 +232,6 @@ namespace SasahasoftTapeTestTool
         private static extern uint SetTapeParameters(
             SafeFileHandle hDevice,
             uint dwOperation,
-            ref uint lpdwSize,
             ref TapeSetDriveParameters lpTapeInformation);
 
         /// <summary>現在のテープ位置を取得する (kernel32 GetTapePosition)。</summary>
@@ -259,16 +262,16 @@ namespace SasahasoftTapeTestTool
         private struct TapeGetDriveParameters
         {
             /// <summary>ECC(誤り訂正)が有効か。</summary>
-            [MarshalAs(UnmanagedType.Bool)]
+            [MarshalAs(UnmanagedType.U1)]
             public bool ECC;
             /// <summary>ハードウェア圧縮が有効か。</summary>
-            [MarshalAs(UnmanagedType.Bool)]
+            [MarshalAs(UnmanagedType.U1)]
             public bool Compression;
             /// <summary>データパディングが有効か。</summary>
-            [MarshalAs(UnmanagedType.Bool)]
+            [MarshalAs(UnmanagedType.U1)]
             public bool DataPadding;
             /// <summary>Setmark の通知が有効か。</summary>
-            [MarshalAs(UnmanagedType.Bool)]
+            [MarshalAs(UnmanagedType.U1)]
             public bool ReportSetmarks;
             /// <summary>既定ブロックサイズ(バイト)。</summary>
             public uint DefaultBlockSize;
@@ -308,16 +311,16 @@ namespace SasahasoftTapeTestTool
         private struct TapeSetDriveParameters
         {
             /// <summary>ECC(誤り訂正)を有効にするか。</summary>
-            [MarshalAs(UnmanagedType.Bool)]
+            [MarshalAs(UnmanagedType.U1)]
             public bool ECC;
             /// <summary>ハードウェア圧縮を有効にするか。</summary>
-            [MarshalAs(UnmanagedType.Bool)]
+            [MarshalAs(UnmanagedType.U1)]
             public bool Compression;
             /// <summary>データパディングを有効にするか。</summary>
-            [MarshalAs(UnmanagedType.Bool)]
+            [MarshalAs(UnmanagedType.U1)]
             public bool DataPadding;
             /// <summary>Setmark の通知を有効にするか。</summary>
-            [MarshalAs(UnmanagedType.Bool)]
+            [MarshalAs(UnmanagedType.U1)]
             public bool ReportSetmarks;
             /// <summary>EOT 警告ゾーンのサイズ(バイト)。</summary>
             public uint EOTWarningZoneSize;
@@ -636,15 +639,16 @@ namespace SasahasoftTapeTestTool
         /// <returns>デバイスパス。</returns>
         private static string BuildTapePath(uint driveIndex) => $@"\\.\TAPE{driveIndex}";
 
-        /// <summary>画面で指定されたドライブ番号のテープデバイスを開く。</summary>
+        /// <summary>指定されたドライブ番号のテープデバイスを開く。</summary>
+        /// <param name="driveIndex">テープドライブ番号。</param>
         /// <param name="writeAccess">書き込み権限が必要な場合は true。</param>
         /// <returns>開いたテープハンドル。</returns>
         /// <exception cref="IOException">デバイスを開けなかった場合。</exception>
-        private SafeFileHandle OpenTapeHandle(bool writeAccess)
+        private static SafeFileHandle OpenTapeHandle(uint driveIndex, bool writeAccess)
         {
             var desiredAccess = GenericRead | (writeAccess ? GenericWrite : 0U);
             var handle = CreateFile(
-                BuildTapePath((uint)numericDriveIndex.Value),
+                BuildTapePath(driveIndex),
                 desiredAccess,
                 FileShareRead | FileShareWrite,
                 nint.Zero,
@@ -1068,8 +1072,7 @@ namespace SasahasoftTapeTestTool
                 EOTWarningZoneSize = current.EOTWarningZoneSize
             };
 
-            var size = (uint)Marshal.SizeOf<TapeSetDriveParameters>();
-            var status = SetTapeParameters(handle, SetTapeDriveInformation, ref size, ref setParameters);
+            var status = SetTapeParameters(handle, SetTapeDriveInformation, ref setParameters);
             EnsureTapeStatusSuccess(status, "ドライブ圧縮設定の更新に失敗しました。");
         }
 
@@ -1238,16 +1241,19 @@ namespace SasahasoftTapeTestTool
         /// <param name="writeAccess">書き込み権限でテープを開く場合は true。</param>
         /// <param name="operation">テープハンドルとキャンセルトークンを受け取り、完了時のログメッセージ(不要なら null)を返す処理。</param>
         /// <param name="allowCancellation">true の場合、キャンセルボタンを有効にして中断できるようにする。</param>
+        /// <param name="mediaExchangeStatus">操作開始時のメディア交換対応状態。</param>
         private async Task ExecuteTapeOperationAsync(
             string operationName,
             bool writeAccess,
             Func<SafeFileHandle, CancellationToken, string?> operation,
-            bool allowCancellation)
+            bool allowCancellation,
+            string mediaExchangeStatus = "対象外")
         {
             CancellationTokenSource? cancellation = null;
             _activeTapeOperationName = operationName;
             try
             {
+                labelMediaExchange.Text = $"メディア交換: {mediaExchangeStatus}";
                 SetButtonsEnabled(false);
 
                 if (allowCancellation)
@@ -1261,10 +1267,11 @@ namespace SasahasoftTapeTestTool
 
                 labelTapePosition.Text = "現在テープ位置: 更新中...";
                 labelTapeBlockSize.Text = "現在ブロックサイズ: 取得中...";
+                var driveIndex = (uint)numericDriveIndex.Value;
                 var token = cancellation?.Token ?? CancellationToken.None;
                 var operationResult = await Task.Run(() =>
                 {
-                    using var handle = OpenTapeHandle(writeAccess);
+                    using var handle = OpenTapeHandle(driveIndex, writeAccess);
                     var resultMessage = operation(handle, token);
                     string positionText;
                     try
@@ -1321,6 +1328,7 @@ namespace SasahasoftTapeTestTool
 
                 cancellation?.Dispose();
                 ResetIoProgress();
+                labelMediaExchange.Text = "メディア交換: 待機中";
                 SetButtonsEnabled(true);
                 _activeTapeOperationName = null;
             }
@@ -1347,6 +1355,7 @@ namespace SasahasoftTapeTestTool
             buttonArchiveFormatToggle.Enabled = enabled;
             buttonEnableDriveCompression.Enabled = enabled;
             buttonCheckDriveCompression.Enabled = enabled;
+            numericDriveIndex.Enabled = enabled;
             numericBufferSizeKiB.Enabled = enabled;
             buttonCancelOperation.Enabled = false;
         }
@@ -1590,10 +1599,11 @@ namespace SasahasoftTapeTestTool
                     var writeStatistics = WriteHostFileToTape(handle, filePath, bufferSize, ioProgress, cancellationToken);
                     return $"媒体BlockSize={media.BlockSize:N0} バイト, {Path.GetFileName(filePath)} を {writeStatistics.TotalBytesWritten:N0} バイト書き込みました。{FormatWriteStatistics(writeStatistics)}";
                 },
-                allowCancellation: true);
+                allowCancellation: true,
+                mediaExchangeStatus: "非対応");
         }
 
-        /// <summary>「現在位置からファイル読み込み」押下時、現在位置から次の FileMark までのデータを選択したファイルへ保存する。</summary>
+        /// <summary>「現在位置からファイル読み込み」
         private async void buttonReadFile_Click(object sender, EventArgs e)
         {
             var driveIndex = (uint)numericDriveIndex.Value;
@@ -1626,10 +1636,11 @@ namespace SasahasoftTapeTestTool
                     var readBytes = ReadTapeToHostFile(handle, filePath, bufferSize, ioProgress, cancellationToken);
                     return $"媒体BlockSize={media.BlockSize:N0} バイト, {Path.GetFileName(filePath)} へ {readBytes:N0} バイト保存しました。";
                 },
-                allowCancellation: true);
+                allowCancellation: true,
+                mediaExchangeStatus: "非対応");
         }
 
-        /// <summary>「テープをイジェクト」押下時、テープをアンロードする。</summary>
+        /// <summary>「テープをイジェクト」
         private async void buttonEjectTape_Click(object sender, EventArgs e)
         {
             var driveIndex = (uint)numericDriveIndex.Value;
@@ -1808,9 +1819,15 @@ namespace SasahasoftTapeTestTool
                 handle =>
                 {
                     var current = GetDriveParameters(handle);
-                    SetDriveCompression(handle, !current.Compression);
+                    var requestedCompression = !current.Compression;
+                    SetDriveCompression(handle, requestedCompression);
                     var updated = GetDriveParameters(handle);
                     updatedCompression = updated.Compression;
+                    if (updated.Compression != requestedCompression)
+                    {
+                        throw new IOException($"ドライブ圧縮設定が要求した状態に変更されませんでした。{FormatCompressionState(updated)}");
+                    }
+
                     return $"{FormatCompressionState(updated)} に切り替えました。";
                 });
 
@@ -1914,7 +1931,7 @@ namespace SasahasoftTapeTestTool
                     ioStatus($"媒体BlockSize={media.BlockSize:N0} バイト");
                     ioStatus($"変換開始 形式={archiveFormat}");
                     var writeStatistics = selectedArchiveFormat == ArchiveFormat.Tar
-                        ? WriteMultiVolumeTarArchive(
+                        ? WriteMultiVolumeTarArchiveStreaming(
                             handle,
                             sourceDirectoryPath,
                             bufferSize,
@@ -1925,7 +1942,8 @@ namespace SasahasoftTapeTestTool
                     ioStatus(selectedArchiveFormat == ArchiveFormat.Tar ? "tar書き込み完了" : "FileMark書き込み開始");
                     return $"{Path.GetFileName(sourceDirectoryPath)} を{archiveFormat}化して {writeStatistics.TotalBytesWritten:N0} バイト書き込みました。{FormatWriteStatistics(writeStatistics)}";
                 },
-                allowCancellation: true);
+                allowCancellation: true,
+                mediaExchangeStatus: selectedArchiveFormat == ArchiveFormat.Tar ? "対応" : "非対応");
         }
 
         /// <summary>
@@ -1964,29 +1982,20 @@ namespace SasahasoftTapeTestTool
                 {
                     var media = GetMediaParameters(handle);
                     ioStatus($"媒体BlockSize={media.BlockSize:N0} バイト");
-                    var tempArchivePath = Path.Combine(Path.GetTempPath(), $"SasahosoftTape_Restore_{Guid.NewGuid():N}.tmp");
-
-                    try
-                    {
-                        ioStatus("テープ読み出し開始");
-                        var readBytes = ReadArchiveFromTape(
-                            handle,
-                            tempArchivePath,
-                            bufferSize,
-                            ioProgress,
-                            volume => RequestNextTape(volume, "アーカイブ復元"),
-                            cancellationToken);
-                        ioStatus("展開開始");
-                        var detectedFormat = ExtractArchiveToDirectory(tempArchivePath, destinationDirectoryPath);
-                        ioStatus("展開完了");
-                        return $"{detectedFormat}データを {readBytes:N0} バイト読み出してフォルダへ復元しました。";
-                    }
-                    finally
-                    {
-                        DeleteTemporaryFileIfExists(tempArchivePath);
-                    }
+                    ioStatus("テープ読み出し・展開開始");
+                    var (readBytes, detectedFormat) = RestoreArchiveFromTape(
+                        handle,
+                        destinationDirectoryPath,
+                        bufferSize,
+                        ioProgress,
+                        volume => RequestNextTape(volume, "アーカイブ復元"),
+                        supported => Invoke(new Action(() => labelMediaExchange.Text = $"メディア交換: {(supported ? "対応" : "非対応")}")),
+                        cancellationToken);
+                    ioStatus("展開完了");
+                    return $"{detectedFormat}データを {readBytes:N0} バイト読み出してフォルダへ復元しました。";
                 },
-                allowCancellation: true);
+                allowCancellation: true,
+                mediaExchangeStatus: "判別中");
         }
 
         /// <summary>

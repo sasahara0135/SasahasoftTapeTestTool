@@ -9,4 +9,14 @@
     <AssemblyName>シンプルテープドライブユーティリティ</AssemblyName>
   </PropertyGroup>
 
+  <ItemGroup>
+    <None Include=".github\copilot-instructions.md" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Update="Form1.MultiVolume.resx;Form1.MultiVolumeReadStream.resx;Form1.MultiVolumeStreaming.resx">
+      <ManifestResourceName>$(RootNamespace).%(Filename)</ManifestResourceName>
+    </EmbeddedResource>
+  </ItemGroup>
+
 </Project>

@@ -10,6 +10,7 @@ namespace SasahasoftTapeTestTool
         private static readonly UTF8Encoding MetadataEncoding = new(false, true);
         private const int MaximumSourcePathBytes = 32768;
 
+        /// <summary>保存元の絶対パスを長さ検証付きで UTF-8 に変換する。</summary>
         internal static byte[] EncodeSourcePath(string sourcePath)
         {
             var bytes = MetadataEncoding.GetBytes(Path.GetFullPath(sourcePath));
@@ -21,6 +22,7 @@ namespace SasahasoftTapeTestTool
             return bytes;
         }
 
+        /// <summary>単巻形式の保存元ヘッダーを作成し、必要に応じてブロック境界まで埋める。</summary>
         internal static byte[] BuildSourceMetadataHeader(string sourcePath, int blockSize, int bufferSize)
         {
             var pathBytes = EncodeSourcePath(sourcePath);
@@ -43,6 +45,7 @@ namespace SasahasoftTapeTestTool
             return header;
         }
 
+        /// <summary>アーカイブ ID、巻番号、保存元パスを含む複数巻ヘッダーを作成する。</summary>
         internal static byte[] BuildVolumeMetadataHeader(Guid archiveId, int volume, byte[] sourcePath, int blockSize, int bufferSize)
         {
             var length = checked(32 + sourcePath.Length);
@@ -65,6 +68,7 @@ namespace SasahasoftTapeTestTool
             return header;
         }
 
+        /// <summary>ヘッダー内のパスの範囲と UTF-8 を検証して文字列に戻す。</summary>
         private static string ReadSourcePath(ReadOnlySpan<byte> buffer, int offset, int length)
         {
             if (length <= 0 || length > MaximumSourcePathBytes || offset < 0 || offset > buffer.Length - length)
@@ -82,9 +86,11 @@ namespace SasahasoftTapeTestTool
             }
         }
 
+        /// <summary>保存元パスの UTF-8 バイト列を検証して文字列に戻す。</summary>
         internal static string DecodeSourcePath(ReadOnlySpan<byte> sourcePath)
             => ReadSourcePath(sourcePath, 0, sourcePath.Length);
 
+        /// <summary>単巻ヘッダーがあれば保存元を読み、なければストリーム位置を元に戻す。</summary>
         internal static bool TryReadSourceMetadataHeader(Stream stream, out string? sourcePath)
         {
             var start = stream.Position;
@@ -122,6 +128,7 @@ namespace SasahasoftTapeTestTool
             return true;
         }
 
+        /// <summary>新形式の巻ヘッダーから保存元を読み取り、旧形式では null を返す。</summary>
         internal static string? ReadVolumeSourcePath(ReadOnlySpan<byte> header)
         {
             if (header.Length < 8 || !header[..8].SequenceEqual(MultiVolumeMetadataMagic))
@@ -138,6 +145,7 @@ namespace SasahasoftTapeTestTool
             return ReadSourcePath(header, 32, length);
         }
 
+        /// <summary>新旧いずれかの複数巻ヘッダーの識別子に一致するかを判定する。</summary>
         internal static bool IsMultiVolumeHeader(ReadOnlySpan<byte> header)
             => header.Length >= 8 && (header[..8].SequenceEqual(MultiVolumeFormat.MultiVolumeHeaderMagic) || header[..8].SequenceEqual(MultiVolumeMetadataMagic));
     }

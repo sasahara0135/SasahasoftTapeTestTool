@@ -4,12 +4,14 @@ namespace SasahasoftTapeTestTool
     {
         private System.ComponentModel.IContainer components = null;
 
+        /// <inheritdoc />
         protected override void Dispose(bool disposing)
         {
             if (disposing) components?.Dispose();
             base.Dispose(disposing);
         }
 
+        /// <summary>デザイナーで管理するコントロールを初期化する。</summary>
         private void InitializeComponent()
         {
             labelCapacity = new Label();

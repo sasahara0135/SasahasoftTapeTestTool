@@ -6,6 +6,7 @@ namespace SasahasoftTapeTestTool
 
     internal static class TapeVolumeInformation
     {
+        /// <summary>巻ヘッダーを検証し、アーカイブ ID、巻番号、保存元を読み取る。</summary>
         internal static TapeVolumeInfo Parse(ReadOnlySpan<byte> header)
         {
             if (header.Length < 28 || !ArchiveMetadata.IsMultiVolumeHeader(header))

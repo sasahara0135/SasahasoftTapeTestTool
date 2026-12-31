@@ -5,6 +5,7 @@ namespace SasahasoftTapeTestTool
         internal const long TapeRoundTripTestLength = 4L * 1024 * 1024 * 1024;
         private const int ErrorFilemarkDetected = 1101;
 
+        /// <summary>4 GiB のデータをテープに書き込み、巻き戻して読み戻し内容を照合する。</summary>
         internal static string RunTapeRoundTripTest(
             ITapeDevice handle,
             int bufferSize,

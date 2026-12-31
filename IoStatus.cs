@@ -18,6 +18,7 @@ namespace SasahasoftTapeTestTool
             public bool HasSkippedFiles;
         }
 
+        /// <summary>転送量と経過時間から速度・進捗を計算し、画面と必要に応じてログを更新する。</summary>
         internal static void Update(IoStatusSnapshot? snapshot, TimeSpan elapsed, ToolStripStatusLabel statusLabelIo,
             ProgressBar progressBarIo, Label labelIoProgress, Action<string> appendLog, bool force = false, string? outcome = null)
         {

@@ -10,6 +10,7 @@ namespace SasahasoftTapeTestTool
         internal readonly record struct Snapshot(
             uint Count, uint Maximum, uint? Current, long Capacity, long Remaining, uint FeaturesLow, bool WriteProtected);
 
+        /// <summary>ドライブ・媒体情報と論理位置から表示用の状態を作る。</summary>
         internal static Snapshot CreateSnapshot(
             uint count, uint maximum, long capacity, long remaining, uint featuresLow, bool writeProtected,
             string? positionType, uint partition)
@@ -18,6 +19,7 @@ namespace SasahasoftTapeTestTool
             return new(count, maximum, current, capacity, remaining, featuresLow, writeProtected);
         }
 
+        /// <summary>報告されていない値を区別してパーティション状態を表示用文字列にする。</summary>
         internal static string FormatStatus(Snapshot snapshot)
         {
             var current = snapshot.Current?.ToString() ?? "不明";
@@ -32,6 +34,7 @@ namespace SasahasoftTapeTestTool
             return $"パーティション: 現在={current}, 数={count}, 最大={maximum}, 現在領域の容量={capacity}, 残り={remaining}, サイズ指定={initiator}, 数指定={select}, 書込禁止={(snapshot.WriteProtected ? "はい" : "いいえ")}";
         }
 
+        /// <summary>書き込み保護とドライブの機能・最大数を確認し、変更可能か検証する。</summary>
         internal static void ValidateReconfiguration(
             uint featuresLow, uint maximumPartitionCount, bool writeProtected, bool create)
         {
@@ -54,6 +57,7 @@ namespace SasahasoftTapeTestTool
             }
         }
 
+        /// <summary>再構成後のパーティション数が要求どおりであることを確認する。</summary>
         internal static void VerifyPartitionCount(uint actual, uint expected)
         {
             if (actual != expected)

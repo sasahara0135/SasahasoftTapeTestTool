@@ -90,6 +90,8 @@ namespace SasahasoftTapeTestTool
         /// キャンセルボタンから参照される。
         /// </summary>
         private CancellationTokenSource? _activeOperationCancellation;
+        /// <summary>現在の位置確認をキャンセルした際に先頭へ巻き戻すかを示す。</summary>
+        private bool _rewindOnPositionCancellation;
         /// <summary>遅延した進捗通知が終了済み操作の表示を変更しないようにする世代番号。</summary>
         private long _ioProgressGeneration;
         /// <summary>I/O操作の経過時間を表示するUIタイマー。</summary>
@@ -98,8 +100,11 @@ namespace SasahasoftTapeTestTool
         private readonly Stopwatch _ioElapsedStopwatch = new();
         private IoStatus.IoStatusSnapshot? _ioStatusSnapshot;
         private readonly List<DiskFailures.DiskFailure> _diskFailures = new();
+        private readonly UserPreferencesStore _preferencesStore;
         private VirtualTapeController _virtualTapeController = null!;
+        /// <summary>模擬ドライブが選択されているかを返す。</summary>
         private bool _useVirtualTape => _virtualTapeController.UseVirtualTape;
+        /// <summary>選択中の模擬媒体を返す。</summary>
         private IVirtualTape? _virtualTape => _virtualTapeController.Tape;
         private uint _partitionSizeMb = 1024;
 
@@ -121,8 +126,13 @@ namespace SasahasoftTapeTestTool
         /// <summary>
         /// 画面を初期化し、消去方式の既定値(ショート消去)とアーカイブ形式ボタンの表示を設定する。
         /// </summary>
-        public Form1()
+        public Form1() : this(UserPreferencesStore.CreateDefault())
         {
+        }
+
+        internal Form1(UserPreferencesStore preferencesStore)
+        {
+            _preferencesStore = preferencesStore;
             InitializeComponent();
             InitializeVirtualTapeUi();
             comboBoxEraseType.SelectedIndex = 0;
@@ -137,7 +147,34 @@ namespace SasahasoftTapeTestTool
                 SetLoadedTapeInfoUnknown("ドライブ変更。指定Indexを確認してください");
             };
             numericFileIndex.ValueChanged += (_, _) => SetLoadedTapeInfoUnknown("Index変更。指定Indexを確認してください");
-            Shown += buttonCheckDriveCompression_Click;
+            string? settingsError = null;
+            try
+            {
+                var preferences = _preferencesStore.Load();
+                if (preferences is not null)
+                {
+                    if (preferences.DriveIndex < numericDriveIndex.Minimum || preferences.DriveIndex > numericDriveIndex.Maximum)
+                        throw new InvalidDataException("保存されたドライブ番号が指定可能な範囲外です。");
+                    numericDriveIndex.Value = preferences.DriveIndex;
+                    _virtualTapeController.LastDirectory = preferences.VirtualTapeDirectory;
+                    comboBoxTapeMode.SelectedIndex = preferences.UseVirtualTape ? 1 : 0;
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or ArgumentException or NotSupportedException)
+            {
+                settingsError = ex.Message;
+            }
+            Shown += (_, _) =>
+            {
+                if (settingsError is not null)
+                {
+                    var message = $"ドライブ設定を読み込めませんでした。既定値で開始し、終了時に現在の設定を保存します。\n\n{settingsError}";
+                    AppendLog(message);
+                    MessageBox.Show(this, message, "設定の読み込み失敗", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+                else if (!_useVirtualTape)
+                    buttonCheckDriveCompression_Click(this, EventArgs.Empty);
+            };
             _ioElapsedTimer.Tick += (_, _) =>
             {
                 UpdateIoElapsedLabel();
@@ -160,8 +197,28 @@ namespace SasahasoftTapeTestTool
                     MessageBox.Show(this, message, "終了できません", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 }
             }
+            if (e.Cancel) return;
+
+            try
+            {
+                _preferencesStore.Save(new UserPreferences
+                {
+                    Version = 1,
+                    UseVirtualTape = _useVirtualTape,
+                    DriveIndex = (int)numericDriveIndex.Value,
+                    VirtualTapeDirectory = _virtualTapeController.LastDirectory
+                });
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or InvalidOperationException)
+            {
+                var message = $"ドライブ設定を保存できませんでした。設定を保存せずに終了しますか？\n\n{ex.Message}";
+                AppendLog(message);
+                e.Cancel = MessageBox.Show(this, message, "設定の保存失敗", MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes;
+            }
         }
 
+        /// <summary>模擬媒体コントローラーと画面上の切り替え操作を接続する。</summary>
         private void InitializeVirtualTapeUi()
         {
             _virtualTapeController = new VirtualTapeController(
@@ -173,6 +230,7 @@ namespace SasahasoftTapeTestTool
             _virtualTapeController.UpdateUi();
         }
 
+        /// <summary>ドライブ種別の変更を反映し、以前の媒体情報を未取得に戻す。</summary>
         private void TapeModeChanged(object? sender, EventArgs e)
         {
             _virtualTapeController.ModeChanged();
@@ -184,9 +242,21 @@ namespace SasahasoftTapeTestTool
             AppendLog($"[{DateTime.Now:HH:mm:ss}] 操作対象: {(_useVirtualTape ? "模擬ドライブ" : "物理ドライブ")}");
         }
 
+        /// <summary>模擬媒体の選択操作を有効または無効にする。</summary>
         private void SetVirtualTapeUiEnabled(bool enabled) => _virtualTapeController.SetUiEnabled(enabled);
+        /// <summary>選択中の模擬媒体を閉じる。</summary>
         private void CloseVirtualTapeUi() => _virtualTapeController.Dispose();
+        /// <summary>通常操作用の模擬媒体選択を開始する。</summary>
         private void SelectVirtualTape(object? sender, EventArgs e) => _virtualTapeController.SelectTape(exchange: false);
+        /// <summary>模擬媒体の一括作成画面を開く。</summary>
+        private void CreateVirtualTapes(object? sender, EventArgs e)
+        {
+            using var dialog = new VirtualTapeBatchForm(_virtualTapeController.LastDirectory);
+            dialog.ShowDialog(this);
+            if (dialog.SelectedDirectory is string directory && Path.IsPathFullyQualified(directory) && Directory.Exists(directory))
+                _virtualTapeController.LastDirectory = directory;
+        }
+        /// <summary>通常選択または複数巻の媒体交換を実行する。</summary>
         private bool SelectVirtualTapeCore(bool exchange) => _virtualTapeController.SelectTape(exchange);
 
         /// <summary>フォーム終了時に模擬テープを閉じる。</summary>
@@ -196,6 +266,7 @@ namespace SasahasoftTapeTestTool
             base.OnFormClosed(e);
         }
 
+        /// <summary>選択された模擬媒体または物理ドライブを共通インターフェースで開く。</summary>
         private static ITapeDevice OpenTapeDevice(bool useVirtualTape, IVirtualTape? virtualTape, uint driveIndex, bool writeAccess)
         {
             if (useVirtualTape)
@@ -207,6 +278,7 @@ namespace SasahasoftTapeTestTool
             return new PhysicalTapeDevice(OpenTapeHandle(driveIndex, writeAccess));
         }
 
+        /// <summary>物理ドライブ専用操作に模擬媒体が渡された場合は拒否する。</summary>
         private static void EnsurePhysicalTape(ITapeDevice device, string operationName)
         {
             if (device.IsVirtual)
@@ -644,12 +716,15 @@ namespace SasahasoftTapeTestTool
         /// ドライブが TAPE_REWIND に未対応の場合は、現在パーティションの論理位置 0 への移動で代替する。
         /// </summary>
         /// <param name="handle">テープハンドル。</param>
-        internal static void RewindTape(ITapeDevice handle)
+        internal static void RewindTape(ITapeDevice handle) => RewindTape(handle, CancellationToken.None);
+
+        /// <summary>キャンセル可能な巻き戻しを実行する。</summary>
+        private static void RewindTape(ITapeDevice handle, CancellationToken cancellationToken)
         {
-            var status = handle.SetPosition(TapeRewind, 0, 0, 0);
+            var status = handle.SetPosition(TapeRewind, 0, 0, 0, cancellationToken);
             if (status == ErrorInvalidFunction)
             {
-                status = handle.SetPosition(TapeLogicalBlock, 0, 0, 0);
+                status = handle.SetPosition(TapeLogicalBlock, 0, 0, 0, cancellationToken);
             }
 
             EnsureTapeStatusSuccess(status, "テープ巻き戻しに失敗しました。");
@@ -658,9 +733,9 @@ namespace SasahasoftTapeTestTool
         /// <summary>現在位置から指定数の FileMark 分だけテープを前方へ移動する。</summary>
         /// <param name="handle">テープハンドル。</param>
         /// <param name="fileMarkCount">移動する FileMark 数。</param>
-        private static void MoveByFileMarks(ITapeDevice handle, uint fileMarkCount)
+        private static void MoveByFileMarks(ITapeDevice handle, uint fileMarkCount, CancellationToken cancellationToken = default)
         {
-            var status = handle.SetPosition(TapeSpaceFilemarks, 0, fileMarkCount, 0);
+            var status = handle.SetPosition(TapeSpaceFilemarks, 0, fileMarkCount, 0, cancellationToken);
             EnsureTapeStatusSuccess(status, "テープ位置移動に失敗しました。");
         }
 
@@ -675,14 +750,18 @@ namespace SasahasoftTapeTestTool
         /// <summary>テープを巻き戻した後、全体を消去する。</summary>
         /// <param name="handle">テープハンドル。</param>
         /// <param name="eraseType"><see cref="TapeEraseShort"/> または <see cref="TapeEraseLong"/>。</param>
-        private static void EraseWholeTape(ITapeDevice handle, uint eraseType)
+        /// <param name="cancellationToken">操作を中断するためのトークン。</param>
+        /// <param name="reportCancellationError">中断要求自体のエラーを通知する。</param>
+        private static void EraseWholeTape(ITapeDevice handle, uint eraseType, CancellationToken cancellationToken, Action<int> reportCancellationError)
         {
             EnsurePhysicalTape(handle, "テープ消去");
-            RewindTape(handle);
-            var status = handle.Erase(eraseType);
+            RewindTape(handle, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            var status = handle.Erase(eraseType, cancellationToken, reportCancellationError);
             EnsureTapeStatusSuccess(status, "テープ消去に失敗しました。");
         }
 
+        /// <summary>ドライブ、媒体、現在位置からパーティション状態を取得する。</summary>
         private static TapePartitionLogic.Snapshot GetPartitionSnapshot(ITapeDevice handle)
         {
             var drive = GetDriveParameters(handle);
@@ -692,11 +771,14 @@ namespace SasahasoftTapeTestTool
                 media.Remaining, drive.FeaturesLow, media.WriteProtected, position?.PositionType, position?.Partition ?? 0);
         }
 
+        /// <summary>取得したパーティション状態を表示用に整形する。</summary>
         private static string FormatPartitionStatus(TapePartitionLogic.Snapshot snapshot) => TapePartitionLogic.FormatStatus(snapshot);
 
+        /// <summary>媒体保護とドライブの機能からパーティション変更の可否を検証する。</summary>
         private static void ValidatePartitionReconfiguration(TapeGetDriveParameters drive, TapeGetMediaParameters media, bool create)
             => TapePartitionLogic.ValidateReconfiguration(drive.FeaturesLow, drive.MaximumPartitionCount, media.WriteProtected, create);
 
+        /// <summary>再構成後の媒体情報を再取得し、要求したパーティション数を確認する。</summary>
         private static void VerifyPartitionCount(ITapeDevice handle, uint expected)
         {
             TapeGetMediaParameters media;
@@ -790,14 +872,17 @@ namespace SasahasoftTapeTestTool
         /// </summary>
         /// <param name="handle">テープハンドル。</param>
         /// <param name="fileIndex">移動先のファイル Index。null の場合は直前の FileMark へ戻る。</param>
-        private static void MoveToFileIndexStart(ITapeDevice handle, uint? fileIndex)
+        private static void MoveToFileIndexStart(ITapeDevice handle, uint? fileIndex, CancellationToken cancellationToken = default)
         {
             if (fileIndex.HasValue)
             {
-                RewindTape(handle);
+                var status = handle.SetPosition(TapeRewind, 0, 0, 0, cancellationToken);
+                if (status == ErrorInvalidFunction)
+                    status = handle.SetPosition(TapeLogicalBlock, 0, 0, 0, cancellationToken);
+                EnsureTapeStatusSuccess(status, "テープ巻き戻しに失敗しました。");
                 if (fileIndex.Value > 0)
                 {
-                    MoveByFileMarks(handle, fileIndex.Value);
+                    MoveByFileMarks(handle, fileIndex.Value, cancellationToken);
                 }
 
                 return;
@@ -834,8 +919,8 @@ namespace SasahasoftTapeTestTool
 
         /// <summary>SetTapePosition を即時復帰なし(bImmediate=false)で呼び出し、ステータスをそのまま返す。</summary>
         /// <returns>成功時 0、失敗時は Win32 エラーコード。</returns>
-        private static uint SetTapePositionStatus(ITapeDevice handle, uint method, uint partition, uint offsetLow, uint offsetHigh)
-            => handle.SetPosition(method, partition, offsetLow, offsetHigh);
+        private static uint SetTapePositionStatus(ITapeDevice handle, uint method, uint partition, uint offsetLow, uint offsetHigh, CancellationToken cancellationToken = default)
+            => handle.SetPosition(method, partition, offsetLow, offsetHigh, cancellationToken);
 
         /// <summary>
         /// 現在位置が先頭から何番目のファイル(FileMark 区切り)かを求める。
@@ -844,7 +929,7 @@ namespace SasahasoftTapeTestTool
         /// <param name="handle">テープハンドル。</param>
         /// <returns>現在のファイル Index。ドライブが位置取得に未対応の場合は null。</returns>
         /// <exception cref="IOException">位置の取得・移動・復元に失敗した場合。</exception>
-        private static uint? GetCurrentFileMarkIndex(ITapeDevice handle)
+        private static uint? GetCurrentFileMarkIndex(ITapeDevice handle, CancellationToken cancellationToken = default)
         {
             uint savedPartition = 0;
             uint savedOffsetLow = 0;
@@ -879,7 +964,7 @@ namespace SasahasoftTapeTestTool
                 uint index = 0;
                 while (true)
                 {
-                    var status = SetTapePositionStatus(handle, TapeSpaceFilemarks, 0, uint.MaxValue, uint.MaxValue);
+                    var status = SetTapePositionStatus(handle, TapeSpaceFilemarks, 0, uint.MaxValue, uint.MaxValue, cancellationToken);
                     if (status == 0)
                     {
                         index++;
@@ -896,14 +981,17 @@ namespace SasahasoftTapeTestTool
             }
             finally
             {
-                var restoreMethod = selectedPositionType == TapeLogicalPosition ? TapeLogicalBlock : TapeAbsoluteBlock;
-                var restoreStatus = SetTapePositionStatus(handle, restoreMethod, savedPartition, savedOffsetLow, savedOffsetHigh);
-                EnsureTapeStatusSuccess(restoreStatus, "現在位置復元に失敗しました。");
+                if (!cancellationToken.IsCancellationRequested)
+                {
+                    var restoreMethod = selectedPositionType == TapeLogicalPosition ? TapeLogicalBlock : TapeAbsoluteBlock;
+                    var restoreStatus = SetTapePositionStatus(handle, restoreMethod, savedPartition, savedOffsetLow, savedOffsetHigh, cancellationToken);
+                    EnsureTapeStatusSuccess(restoreStatus, "現在位置復元に失敗しました。");
+                }
             }
         }
 
         /// <summary>FileMarkを1つ往復して現在位置がFileMark直後かを判定し、該当時は番号を取得する。</summary>
-        private static uint? GetCurrentFileMarkNumber(ITapeDevice handle)
+        private static uint? GetCurrentFileMarkNumber(ITapeDevice handle, CancellationToken cancellationToken = default)
         {
             uint savedPartition = 0;
             uint savedOffsetLow = 0;
@@ -936,10 +1024,10 @@ namespace SasahasoftTapeTestTool
             var isImmediatelyAfterFileMark = false;
             try
             {
-                var backwardStatus = SetTapePositionStatus(handle, TapeSpaceFilemarks, 0, uint.MaxValue, uint.MaxValue);
+                var backwardStatus = SetTapePositionStatus(handle, TapeSpaceFilemarks, 0, uint.MaxValue, uint.MaxValue, cancellationToken);
                 if (backwardStatus == 0)
                 {
-                    var forwardStatus = SetTapePositionStatus(handle, TapeSpaceFilemarks, 0, 1, 0);
+                    var forwardStatus = SetTapePositionStatus(handle, TapeSpaceFilemarks, 0, 1, 0, cancellationToken);
                     if (forwardStatus != 0)
                     {
                         throw CreateDetailedWin32Exception((int)forwardStatus, "FileMark位置判定用の前方移動に失敗しました。");
@@ -962,12 +1050,15 @@ namespace SasahasoftTapeTestTool
             }
             finally
             {
-                var restoreMethod = selectedPositionType == TapeLogicalPosition ? TapeLogicalBlock : TapeAbsoluteBlock;
-                var restoreStatus = SetTapePositionStatus(handle, restoreMethod, savedPartition, savedOffsetLow, savedOffsetHigh);
-                EnsureTapeStatusSuccess(restoreStatus, "FileMark位置判定後の現在位置復元に失敗しました。");
+                if (!cancellationToken.IsCancellationRequested)
+                {
+                    var restoreMethod = selectedPositionType == TapeLogicalPosition ? TapeLogicalBlock : TapeAbsoluteBlock;
+                    var restoreStatus = SetTapePositionStatus(handle, restoreMethod, savedPartition, savedOffsetLow, savedOffsetHigh, cancellationToken);
+                    EnsureTapeStatusSuccess(restoreStatus, "FileMark位置判定後の現在位置復元に失敗しました。");
+                }
             }
 
-            return isImmediatelyAfterFileMark ? GetCurrentFileMarkIndex(handle) : null;
+            return isImmediatelyAfterFileMark ? GetCurrentFileMarkIndex(handle, cancellationToken) : null;
         }
 
         /// <summary>
@@ -1141,7 +1232,8 @@ namespace SasahasoftTapeTestTool
             int bufferSize,
             Action<long>? progressCallback,
             CancellationToken cancellationToken,
-            Action<string, Exception, bool> reportDiskFailure)
+            Action<string, Exception, bool> reportDiskFailure,
+            bool includeAcl = false)
         {
             var useGzip = format == ArchiveFormat.TarGz;
             var media = GetMediaParameters(tapeHandle);
@@ -1158,11 +1250,11 @@ namespace SasahasoftTapeTestTool
                 if (useGzip)
                 {
                     using var gzipStream = new GZipStream(tapeStream, CompressionLevel.Optimal, leaveOpen: true);
-                    CreateArchiveWithAccessSkipping(sourceDirectoryPath, gzipStream, reportDiskFailure, cancellationToken);
+                    CreateArchiveWithAccessSkipping(sourceDirectoryPath, gzipStream, reportDiskFailure, cancellationToken, includeAcl);
                 }
                 else
                 {
-                    CreateArchiveWithAccessSkipping(sourceDirectoryPath, tapeStream, reportDiskFailure, cancellationToken);
+                    CreateArchiveWithAccessSkipping(sourceDirectoryPath, tapeStream, reportDiskFailure, cancellationToken, includeAcl);
                 }
 
                 tapeStream.Flush();
@@ -1223,15 +1315,16 @@ namespace SasahasoftTapeTestTool
         /// <summary>現在位置の取得結果をフォーム表示用の文字列に変換する。</summary>
         /// <param name="handle">テープデバイスハンドル。</param>
         /// <returns>現在位置の表示文字列。</returns>
-        private static string FormatCurrentTapePosition(ITapeDevice handle)
+        private static string FormatCurrentTapePosition(ITapeDevice handle, CancellationToken cancellationToken = default)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var position = GetCurrentTapePosition(handle);
             if (!position.HasValue)
             {
                 return "現在テープ位置: 取得不可 (ドライブが位置取得に未対応)";
             }
 
-            var fileMarkNumber = GetCurrentFileMarkNumber(handle);
+            var fileMarkNumber = GetCurrentFileMarkNumber(handle, cancellationToken);
             var fileMarkText = fileMarkNumber.HasValue ? $", FileMark={fileMarkNumber.Value:N0}" : string.Empty;
             return $"現在テープ位置: Partition={position.Value.Partition}, Block={position.Value.Block:N0} ({position.Value.PositionType}){fileMarkText}";
         }
@@ -1254,28 +1347,34 @@ namespace SasahasoftTapeTestTool
             labelTapePosition.Text = positionText;
         }
 
+        /// <summary>セット中の媒体情報を指定した理由とともに未確認表示にする。</summary>
         private void SetLoadedTapeInfoUnknown(string reason)
             => labelLoadedTapeInfo.Text = $"セット中のテープ情報: {reason}";
 
+        /// <summary>読み取った巻番号、アーカイブ ID、保存元を画面に表示する。</summary>
         private void ShowLoadedTapeInfo(TapeVolumeInfo info, string status)
         {
             labelLoadedTapeInfo.Text = $"セット中のテープ情報 ({status}): 巻 {info.Volume} / アーカイブID: {info.ArchiveId}\n保存元: {info.SourcePath ?? "情報なし (旧形式)"}";
         }
 
+        /// <summary>バックグラウンド処理から UI スレッドに巻情報を通知する。</summary>
         private void ReportLoadedTapeInfo(TapeVolumeInfo info, string status)
         {
             if (IsHandleCreated && !IsDisposed)
                 Invoke(new Action(() => ShowLoadedTapeInfo(info, status)));
         }
 
-        private static string ReadSourceInfoAtIndex(ITapeDevice handle, uint fileIndex, int bufferSize)
+        /// <summary>指定 Index の保存元情報を読み、キャンセルされなければ確認前のテープ位置に戻す。</summary>
+        private static string ReadSourceInfoAtIndex(ITapeDevice handle, uint fileIndex, int bufferSize, CancellationToken cancellationToken = default)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var position = GetCurrentTapePosition(handle)
                 ?? throw new IOException("現在位置を保存できないため、保存元情報を読み取れません。");
             var positionMethod = position.PositionType == "Logical" ? TapeLogicalBlock : TapeAbsoluteBlock;
             try
             {
-                MoveToFileIndexStart(handle, fileIndex);
+                MoveToFileIndexStart(handle, fileIndex, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
                 var media = GetMediaParameters(handle);
                 ValidateTapeBufferSize(bufferSize, media.BlockSize);
                 var buffer = new byte[bufferSize];
@@ -1285,6 +1384,7 @@ namespace SasahasoftTapeTestTool
                     throw CreateDetailedWin32Exception(error, "保存元情報の読み込みに失敗しました。バッファサイズも確認してください。");
                 }
 
+                cancellationToken.ThrowIfCancellationRequested();
                 if (length == 0)
                 {
                     return "情報なし";
@@ -1302,36 +1402,47 @@ namespace SasahasoftTapeTestTool
             }
             finally
             {
-                var status = SetTapePositionStatus(handle, positionMethod, position.Partition, (uint)position.Block, (uint)(position.Block >> 32));
-                EnsureTapeStatusSuccess(status, "保存元情報の確認後にテープ位置を復元できませんでした。テープ位置を確認してください。");
+                if (!cancellationToken.IsCancellationRequested)
+                {
+                    var status = SetTapePositionStatus(handle, positionMethod, position.Partition, (uint)position.Block, (uint)(position.Block >> 32), cancellationToken);
+                    EnsureTapeStatusSuccess(status, "保存元情報の確認後にテープ位置を復元できませんでした。テープ位置を確認してください。");
+                }
             }
         }
 
-        private static TapeVolumeInfo? ReadTapeVolumeInfoAtIndex(ITapeDevice handle, uint fileIndex, int bufferSize)
+        /// <summary>指定 Index の巻ヘッダーを読み取り、確認前のテープ位置に戻す。</summary>
+        private static TapeVolumeInfo? ReadTapeVolumeInfoAtIndex(ITapeDevice handle, uint fileIndex, int bufferSize, CancellationToken cancellationToken)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var position = GetCurrentTapePosition(handle)
                 ?? throw new IOException("現在位置を保存できないため、テープ情報を確認できません。");
             var method = position.PositionType == "Logical" ? TapeLogicalBlock : TapeAbsoluteBlock;
             try
             {
-                MoveToFileIndexStart(handle, fileIndex);
+                MoveToFileIndexStart(handle, fileIndex, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
                 var media = GetMediaParameters(handle);
                 ValidateTapeBufferSize(bufferSize, media.BlockSize);
                 var buffer = new byte[bufferSize];
                 var error = handle.Read(buffer, buffer.Length, out var length);
                 if (error != 0 && error != ErrorFilemarkDetected && error != ErrorNoDataDetected && error != ErrorEndOfMedia)
                     throw CreateDetailedWin32Exception(error, "テープ情報の読み込みに失敗しました。バッファサイズも確認してください。");
+                cancellationToken.ThrowIfCancellationRequested();
                 if (length == 0 || !ArchiveMetadata.IsMultiVolumeHeader(buffer.AsSpan(0, length)))
                     return null;
                 return TapeVolumeInformation.Parse(buffer.AsSpan(0, length));
             }
             finally
             {
-                var status = SetTapePositionStatus(handle, method, position.Partition, (uint)position.Block, (uint)(position.Block >> 32));
-                EnsureTapeStatusSuccess(status, "テープ情報の確認後に位置を復元できませんでした。テープ位置を確認してください。");
+                if (!cancellationToken.IsCancellationRequested)
+                {
+                    var status = SetTapePositionStatus(handle, method, position.Partition, (uint)position.Block, (uint)(position.Block >> 32), cancellationToken);
+                    EnsureTapeStatusSuccess(status, "テープ情報の確認後に位置を復元できませんでした。テープ位置を確認してください。");
+                }
             }
         }
 
+        /// <summary>指定 Index の巻情報を確認して結果を画面に反映する。</summary>
         private async void RefreshLoadedTapeInfo(object? sender, EventArgs e)
         {
             var index = (uint)numericFileIndex.Value;
@@ -1339,13 +1450,17 @@ namespace SasahasoftTapeTestTool
             SetLoadedTapeInfoUnknown($"Index {index} を確認中...");
             TapeVolumeInfo? info = null;
             var succeeded = false;
-            await ExecuteTapeOperationAsync("テープ情報の確認", false, handle =>
+            CancellationToken operationToken = default;
+            var completed = await ExecuteTapeOperationAsync("テープ情報の確認", false, (handle, cancellationToken) =>
             {
-                info = ReadTapeVolumeInfoAtIndex(handle, index, bufferSize);
+                operationToken = cancellationToken;
+                info = ReadTapeVolumeInfoAtIndex(handle, index, bufferSize, cancellationToken);
                 succeeded = true;
                 return $"Index {index} のテープ情報を確認しました。";
-            });
-            if (succeeded)
+            }, allowCancellation: true, cancelPositioningToStart: true);
+            if (operationToken.IsCancellationRequested && labelTapePosition.Text == "現在テープ位置: 先頭へ巻き戻し済み (操作キャンセル)")
+                SetLoadedTapeInfoUnknown("キャンセル。先頭へ巻き戻しました");
+            else if (completed && succeeded)
             {
                 if (info is null) SetLoadedTapeInfoUnknown($"Index {index}: 複数巻tarのヘッダーなし");
                 else ShowLoadedTapeInfo(info, $"Index {index}、ヘッダー確認済み");
@@ -1381,17 +1496,25 @@ namespace SasahasoftTapeTestTool
         /// <param name="operation">テープハンドルとキャンセルトークンを受け取り、完了時のログメッセージ(不要なら null)を返す処理。</param>
         /// <param name="allowCancellation">true の場合、キャンセルボタンを有効にして中断できるようにする。</param>
         /// <param name="mediaExchangeStatus">操作開始時のメディア交換対応状態。</param>
-        private async Task ExecuteTapeOperationAsync(
+        /// <param name="sourceInfoIndex">保存元を確認するインデックス。確認しない場合は null。</param>
+        /// <param name="cancelPositioningToStart">位置操作のキャンセル時、現在のパーティションの先頭へ巻き戻す。</param>
+        /// <param name="cancellationWarning">キャンセル時に表示する追加の注意事項。</param>
+        /// <param name="failureWarning">失敗時に表示する追加の注意事項。</param>
+        private async Task<bool> ExecuteTapeOperationAsync(
             string operationName,
             bool writeAccess,
             Func<ITapeDevice, CancellationToken, string?> operation,
             bool allowCancellation,
             string mediaExchangeStatus = "対象外",
-            uint? sourceInfoIndex = null)
+            uint? sourceInfoIndex = null,
+            bool cancelPositioningToStart = false,
+            string? cancellationWarning = null,
+            string? failureWarning = null)
         {
             CancellationTokenSource? cancellation = null;
             var ioOutcome = "完了";
             _activeTapeOperationName = operationName;
+            _rewindOnPositionCancellation = cancelPositioningToStart;
             try
             {
                 labelMediaExchange.Text = $"メディア交換: {mediaExchangeStatus}";
@@ -1407,7 +1530,7 @@ namespace SasahasoftTapeTestTool
 
                 AppendLog($"[{DateTime.Now:HH:mm:ss}] {operationName} 開始");
 
-                labelTapePosition.Text = "現在テープ位置: 更新中...";
+                labelTapePosition.Text = cancelPositioningToStart ? "現在テープ位置: 位置出し中..." : "現在テープ位置: 更新中...";
                 labelTapeBlockSize.Text = "現在ブロックサイズ: 取得中...";
                 labelPartitionStatus.Text = "パーティション: 更新中...";
                 var driveIndex = (uint)numericDriveIndex.Value;
@@ -1423,47 +1546,65 @@ namespace SasahasoftTapeTestTool
                 var operationResult = await Task.Run(() =>
                 {
                     using var handle = OpenTapeDevice(useVirtualTape, virtualTape, driveIndex, writeAccess);
-                    var resultMessage = operation(handle, token);
-                    string? sourceInfo = null;
-                    if (sourceInfoIndex.HasValue)
-                    {
-                        sourceInfo = $"Index {sourceInfoIndex.Value} の保存元: {ReadSourceInfoAtIndex(handle, sourceInfoIndex.Value, bufferSize)}";
-                    }
-
-                    string positionText;
                     try
                     {
-                        positionText = FormatCurrentTapePosition(handle);
-                    }
-                    catch (Exception positionException)
-                    {
-                        // 位置取得の失敗で、正常に完了したテープ操作まで失敗扱いにしない。
-                        positionText = $"現在テープ位置: 取得失敗 ({positionException.Message})";
-                    }
+                        var resultMessage = operation(handle, token);
+                        string? sourceInfo = null;
+                        if (sourceInfoIndex.HasValue)
+                        {
+                            sourceInfo = $"Index {sourceInfoIndex.Value} の保存元: {ReadSourceInfoAtIndex(handle, sourceInfoIndex.Value, bufferSize, cancelPositioningToStart ? token : CancellationToken.None)}";
+                        }
 
-                    string blockSizeText;
-                    try
-                    {
-                        blockSizeText = FormatCurrentTapeBlockSize(handle);
-                    }
-                    catch (Exception blockSizeException)
-                    {
-                        // ブロックサイズ取得の失敗で、正常に完了したテープ操作まで失敗扱いにしない。
-                        blockSizeText = $"現在ブロックサイズ: 取得失敗 ({blockSizeException.Message})";
-                    }
+                        string positionText;
+                        try
+                        {
+                            if (!cancelPositioningToStart)
+                                Invoke(() => labelTapePosition.Text = "現在テープ位置: 位置出し中...");
+                            positionText = FormatCurrentTapePosition(handle, cancelPositioningToStart ? token : CancellationToken.None);
+                        }
+                        catch (Exception positionException) when (positionException is not OperationCanceledException && !(cancelPositioningToStart && token.IsCancellationRequested))
+                        {
+                            // 位置取得の失敗で、正常に完了したテープ操作まで失敗扱いにしない。
+                            positionText = $"現在テープ位置: 取得失敗 ({positionException.Message})";
+                        }
 
-                    string partitionText;
-                    try
-                    {
-                        partitionText = FormatPartitionStatus(GetPartitionSnapshot(handle));
-                    }
-                    catch (Exception partitionException)
-                    {
-                        partitionText = $"パーティション: 取得失敗 ({partitionException.Message})";
-                    }
+                        string blockSizeText;
+                        try
+                        {
+                            blockSizeText = FormatCurrentTapeBlockSize(handle);
+                        }
+                        catch (Exception blockSizeException)
+                        {
+                            // ブロックサイズ取得の失敗で、正常に完了したテープ操作まで失敗扱いにしない。
+                            blockSizeText = $"現在ブロックサイズ: 取得失敗 ({blockSizeException.Message})";
+                        }
 
-                    return (ResultMessage: resultMessage, PositionText: positionText, BlockSizeText: blockSizeText, SourceInfo: sourceInfo, PartitionText: partitionText);
-                }, token);
+                        string partitionText;
+                        try
+                        {
+                            partitionText = FormatPartitionStatus(GetPartitionSnapshot(handle));
+                        }
+                        catch (Exception partitionException)
+                        {
+                            partitionText = $"パーティション: 取得失敗 ({partitionException.Message})";
+                        }
+
+                        if (cancelPositioningToStart)
+                        {
+                            Invoke(() => buttonCancelOperation.Enabled = false);
+                            token.ThrowIfCancellationRequested();
+                        }
+                        return (ResultMessage: resultMessage, PositionText: positionText, BlockSizeText: blockSizeText, SourceInfo: sourceInfo, PartitionText: partitionText);
+                    }
+                    finally
+                    {
+                        if (cancelPositioningToStart && token.IsCancellationRequested)
+                        {
+                            Invoke(() => labelTapePosition.Text = "現在テープ位置: キャンセル後、先頭へ巻き戻し中...");
+                            RewindTape(handle);
+                        }
+                    }
+                }, cancelPositioningToStart ? CancellationToken.None : token);
 
                 labelPartitionStatus.Text = operationResult.PartitionText;
                 UpdateTapePositionDisplay(operationResult.SourceInfo is null
@@ -1484,10 +1625,15 @@ namespace SasahasoftTapeTestTool
             catch (OperationCanceledException)
             {
                 ioOutcome = "キャンセル";
-                labelTapePosition.Text = "現在テープ位置: 未更新 (操作キャンセル)";
+                labelTapePosition.Text = cancelPositioningToStart ? "現在テープ位置: 先頭へ巻き戻し済み (操作キャンセル)" : "現在テープ位置: 未更新 (操作キャンセル)";
                 labelTapeBlockSize.Text = "現在ブロックサイズ: 未更新 (操作キャンセル)";
                 labelPartitionStatus.Text = "パーティション: 未更新 (操作キャンセル)";
                 AppendLog($"[{DateTime.Now:HH:mm:ss}] {operationName} はキャンセルされました。");
+                if (cancellationWarning is not null)
+                {
+                    AppendLog($"[{DateTime.Now:HH:mm:ss}] {cancellationWarning}");
+                    MessageBox.Show(this, cancellationWarning, operationName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
             }
             catch (Exception ex)
             {
@@ -1496,7 +1642,10 @@ namespace SasahasoftTapeTestTool
                 labelTapeBlockSize.Text = "現在ブロックサイズ: 未更新 (操作失敗)";
                 labelPartitionStatus.Text = "パーティション: 未更新 (操作失敗・要再確認)";
                 AppendLog($"[{DateTime.Now:HH:mm:ss}] {operationName} 失敗: {ex.Message}");
-                MessageBox.Show(this, ex.Message, operationName, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                if (failureWarning is not null)
+                    AppendLog($"[{DateTime.Now:HH:mm:ss}] {failureWarning}");
+                var message = failureWarning is null ? ex.Message : $"{ex.Message}\n\n{failureWarning}";
+                MessageBox.Show(this, message, operationName, MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
             finally
             {
@@ -1515,7 +1664,9 @@ namespace SasahasoftTapeTestTool
                 }
                 SetButtonsEnabled(true);
                 _activeTapeOperationName = null;
+                _rewindOnPositionCancellation = false;
             }
+            return ioOutcome == "完了";
         }
 
         /// <summary>操作ボタン群の有効/無効を一括で切り替える。キャンセルボタンは常に無効にする。</summary>
@@ -1524,6 +1675,7 @@ namespace SasahasoftTapeTestTool
         {
             buttonMoveToStart.Enabled = enabled;
             buttonMoveToEnd.Enabled = enabled;
+            buttonCreateVirtualTapes.Enabled = enabled;
             buttonWriteFile.Enabled = enabled;
             buttonReadFile.Enabled = enabled;
             buttonTapeSpeedTest.Enabled = enabled;
@@ -1536,6 +1688,7 @@ namespace SasahasoftTapeTestTool
             buttonPartitionTools.Enabled = enabled;
             buttonGetDriveInfo.Enabled = enabled;
             buttonArchiveFormatToggle.Enabled = enabled;
+            checkBoxArchiveAcl.Enabled = enabled;
             buttonEnableDriveCompression.Enabled = enabled;
             buttonCheckDriveCompression.Enabled = enabled;
             numericDriveIndex.Enabled = enabled;
@@ -1556,6 +1709,8 @@ namespace SasahasoftTapeTestTool
 
             _activeOperationCancellation.Cancel();
             buttonCancelOperation.Enabled = false;
+            if (_rewindOnPositionCancellation)
+                labelTapePosition.Text = "現在テープ位置: キャンセル要求中...";
             AppendLog($"[{DateTime.Now:HH:mm:ss}] キャンセル要求を送信しました。");
         }
 
@@ -1571,6 +1726,7 @@ namespace SasahasoftTapeTestTool
             textBoxLog.AppendText(message);
         }
 
+        /// <summary>ディスク操作の失敗を UI スレッドで記録し、スキップ状態を進捗へ反映する。</summary>
         private void RecordDiskFailure(string operation, string path, Exception exception, bool skipped)
         {
             if (InvokeRequired)
@@ -1592,6 +1748,7 @@ namespace SasahasoftTapeTestTool
             AppendLog($"[{DateTime.Now:HH:mm:ss}] 指示: {instruction}");
         }
 
+        /// <summary>現在の I/O 状態から進捗表示と必要なログを更新する。</summary>
         private void UpdateIoStatus(bool force = false, string? outcome = null)
             => IoStatus.Update(_ioStatusSnapshot, _ioElapsedStopwatch.Elapsed, statusLabelIo, progressBarIo, labelIoProgress, AppendLog, force, outcome);
 
@@ -1705,16 +1862,11 @@ namespace SasahasoftTapeTestTool
             await ExecuteTapeOperationAsync(
                 "指定Index先頭へ移動",
                 false,
-                handle =>
+                (handle, cancellationToken) =>
                 {
-                    RewindTape(handle);
-                    if (fileIndex > 0)
-                    {
-                        MoveByFileMarks(handle, fileIndex);
-                    }
-
+                    MoveToFileIndexStart(handle, fileIndex, cancellationToken);
                     return $"Index {fileIndex} の先頭へ移動しました。";
-                }, sourceInfoIndex: fileIndex);
+                }, allowCancellation: true, sourceInfoIndex: fileIndex, cancelPositioningToStart: true);
         }
 
         /// <summary>「指定Index終端へ移動」押下時、巻き戻してから指定 Index の直後の FileMark の後ろ(次ファイルの先頭)へ移動する。</summary>
@@ -1726,12 +1878,11 @@ namespace SasahasoftTapeTestTool
             await ExecuteTapeOperationAsync(
                 "指定Index終端へ移動",
                 false,
-                handle =>
+                (handle, cancellationToken) =>
                 {
-                    RewindTape(handle);
-                    MoveByFileMarks(handle, fileIndex + 1);
+                    MoveToFileIndexStart(handle, checked(fileIndex + 1), cancellationToken);
                     return $"Index {fileIndex} の終端へ移動しました。";
-                }, sourceInfoIndex: fileIndex);
+                }, allowCancellation: true, sourceInfoIndex: fileIndex, cancelPositioningToStart: true);
         }
 
         /// <summary>
@@ -1861,6 +2012,7 @@ namespace SasahasoftTapeTestTool
                 });
         }
 
+        /// <summary>パーティション操作フォームを表示し、選択された操作を実行する。</summary>
         private async void buttonPartitionTools_Click(object? sender, EventArgs e)
         {
             using var dialog = new PartitionToolsForm { PartitionSizeMb = _partitionSizeMb };
@@ -1904,6 +2056,7 @@ namespace SasahasoftTapeTestTool
                 await ClearPartitionInfoByScsiAsync();
         }
 
+        /// <summary>既存データの上書きを確認し、4 GiB の書き込みと読み戻し検証を開始する。</summary>
         private async void buttonTapeSpeedTest_Click(object sender, EventArgs e)
         {
             var driveIndex = (uint)numericDriveIndex.Value;
@@ -1954,7 +2107,7 @@ namespace SasahasoftTapeTestTool
 
             var confirm = MessageBox.Show(
                 this,
-                $"テープ全体を{eraseTypeName}します。実行しますか？",
+                $"テープ全体を{eraseTypeName}します。実行しますか？\n\nキャンセルしても直ちに停止するとは限らず、消去済みデータは元に戻りません。媒体やドライブの状態が不明になる場合があります。",
                 "テープ消去の確認",
                 MessageBoxButtons.YesNo,
                 MessageBoxIcon.Warning,
@@ -1966,14 +2119,20 @@ namespace SasahasoftTapeTestTool
                 return;
             }
 
+            const string eraseWarning = "消去が途中で中断された可能性があります。データは元に戻らず、媒体とドライブの状態は不明です。ドライブの動作が停止したことと媒体の状態を確認してから操作してください。";
             await ExecuteTapeOperationAsync(
                 "テープ全体消去",
                 true,
-                handle =>
+                (handle, cancellationToken) =>
                 {
-                    EraseWholeTape(handle, eraseType);
+                    EraseWholeTape(handle, eraseType, cancellationToken, error => Invoke(() =>
+                        AppendLog($"[{DateTime.Now:HH:mm:ss}] テープ消去のキャンセル要求に失敗しました: {CreateDetailedWin32Exception(error, "中断要求エラー").Message}")));
+                    Invoke(() => buttonCancelOperation.Enabled = false);
                     return $"{eraseTypeName}を実行しました。";
-                });
+                },
+                allowCancellation: true,
+                cancellationWarning: eraseWarning,
+                failureWarning: eraseWarning);
         }
 
         /// <summary>「テープ状態を取得」押下時、ドライブ状態と現在のファイル Index をログへ出力する。</summary>
@@ -2169,26 +2328,37 @@ namespace SasahasoftTapeTestTool
                 });
         }
 
+        /// <summary>テープ操作と媒体交換を接続し、フォルダを複数巻 tar として書き込む。</summary>
         private TapeWriteStatistics WriteMultiVolumeTarArchiveStreaming(ITapeDevice handle, string sourceDirectoryPath,
             int bufferSize, Action<long>? progressCallback, Func<int, bool> requestNextTape,
-            CancellationToken cancellationToken, Action<string, Exception, bool> reportDiskFailure)
+            CancellationToken cancellationToken, Action<string, Exception, bool> reportDiskFailure, bool includeAcl = false)
         {
             var writer = new MultiVolumeStreamingWriter(device => GetMediaParameters(device).BlockSize,
-                ValidateTapeBufferSize, RewindTape, WriteSingleFileMark, CreateDetailedWin32Exception);
+                ValidateTapeBufferSize, device => RewindAfterMediaExchange(device, cancellationToken), WriteSingleFileMark, CreateDetailedWin32Exception);
             var result = writer.WriteMultiVolumeTarArchiveStreaming(handle, sourceDirectoryPath, bufferSize, progressCallback,
-                requestNextTape, cancellationToken, reportDiskFailure, ReportLoadedTapeInfo);
+                requestNextTape, cancellationToken, reportDiskFailure, ReportLoadedTapeInfo, includeAcl);
             return new TapeWriteStatistics(result.WriteCallCount, result.MinimumWriteSize, result.MaximumWriteSize, result.TotalBytesWritten);
         }
 
+        /// <summary>複数巻または従来の単巻形式を判別し、指定フォルダへ復元する。</summary>
         private (long BytesRead, string Format) RestoreArchiveFromTape(ITapeDevice handle, string destinationDirectoryPath,
             int bufferSize, Action<long>? progressCallback, Func<int, bool> requestNextTape,
             Action<bool> reportMediaExchangeSupport, Action<string, Exception, bool> reportExtractionFailure,
             Action<string, Exception, bool> reportTemporaryWriteFailure, Action<string, Exception, bool> reportTemporaryReadFailure,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken, bool restoreAcl = false)
             => MultiVolumeArchiveReader.RestoreArchiveFromTape(handle, destinationDirectoryPath, bufferSize, progressCallback,
                 requestNextTape, reportMediaExchangeSupport, reportExtractionFailure, reportTemporaryWriteFailure,
                 reportTemporaryReadFailure, ReportLoadedTapeInfo, device => GetMediaParameters(device).BlockSize,
-                ValidateTapeBufferSize, RewindTape, ExtractArchiveToDirectory, DeleteTemporaryFileIfExists, cancellationToken);
+                ValidateTapeBufferSize, device => RewindAfterMediaExchange(device, cancellationToken),
+                (path, destination, report, readReport, token) => ExtractArchiveToDirectory(path, destination, report, readReport, token, restoreAcl),
+                DeleteTemporaryFileIfExists, cancellationToken, restoreAcl);
+
+        /// <summary>媒体交換後の巻き戻し時に、媒体変更通知の再試行をログに記録する。</summary>
+        private void RewindAfterMediaExchange(ITapeDevice device, CancellationToken cancellationToken)
+        {
+            TapeMediaExchange.RewindAfterExchange(device, cancellationToken,
+                () => Invoke(() => AppendLog($"[{DateTime.Now:HH:mm:ss}] 媒体変更を検出しました。交換後のテープ巻き戻しを再試行します。")));
+        }
 
         /// <summary>
         /// 「フォルダをアーカイブ化して現在位置へ保存」押下時、選択したフォルダを選択中の形式でアーカイブ化し、
@@ -2217,10 +2387,11 @@ namespace SasahasoftTapeTestTool
             var bufferSize = (int)numericBufferSizeKiB.Value * 1024;
             var currentFileIndex = (uint)numericFileIndex.Value;
             var selectedArchiveFormat = _selectedArchiveFormat;
+            var includeAcl = checkBoxArchiveAcl.Checked;
             StartIoElapsedTimer();
             var ioProgress = CreateIoProgressReporter("アーカイブ保存");
             var ioStatus = CreateIoStatusReporter("アーカイブ保存");
-            AppendLog($"[{DateTime.Now:HH:mm:ss}] 保存元フォルダ: {sourceDirectoryPath}, バッファサイズ: {bufferSize:N0} バイト");
+            AppendLog($"[{DateTime.Now:HH:mm:ss}] 保存元フォルダ: {sourceDirectoryPath}, バッファサイズ: {bufferSize:N0} バイト, ACL 保存: {(includeAcl ? "有効" : "無効")}");
 
             await ExecuteTapeOperationAsync(
                 "フォルダアーカイブ保存",
@@ -2245,8 +2416,9 @@ namespace SasahasoftTapeTestTool
                             volume => TapeMediaExchange.RequestNextTape(this, _useVirtualTape, SetLoadedTapeInfoUnknown,
                                 () => SelectVirtualTapeCore(exchange: true), volume, "tar保存"),
                             cancellationToken,
-                            ReportFailure)
-                        : WriteDirectoryArchiveToTapeStreaming(handle, sourceDirectoryPath, selectedArchiveFormat, currentFileIndex, bufferSize, ioProgress, cancellationToken, ReportFailure);
+                            ReportFailure,
+                            includeAcl)
+                        : WriteDirectoryArchiveToTapeStreaming(handle, sourceDirectoryPath, selectedArchiveFormat, currentFileIndex, bufferSize, ioProgress, cancellationToken, ReportFailure, includeAcl);
                     ioStatus(selectedArchiveFormat == ArchiveFormat.Tar ? "tar書き込み完了" : "FileMark書き込み開始");
                     var sourceName = Path.GetFileName(Path.TrimEndingDirectorySeparator(sourceDirectoryPath));
                     if (string.IsNullOrEmpty(sourceName)) sourceName = sourceDirectoryPath;
@@ -2280,10 +2452,18 @@ namespace SasahasoftTapeTestTool
 
             var destinationDirectoryPath = dialog.SelectedPath;
             var bufferSize = (int)numericBufferSizeKiB.Value * 1024;
+            var restoreAcl = checkBoxArchiveAcl.Checked;
+            if (restoreAcl && MessageBox.Show(this,
+                "保存されたアクセス許可を適用します。復元先の既存フォルダの権限も変更される場合があります。信頼できるアーカイブだけを復元してください。\n\nACL 情報がない場合や適用に失敗した場合、途中で復元を中止します。続行しますか？",
+                "ACL 復元の確認", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+            {
+                AppendLog($"[{DateTime.Now:HH:mm:ss}] ACL 復元がキャンセルされました。");
+                return;
+            }
             StartIoElapsedTimer();
             var ioProgress = CreateIoProgressReporter("アーカイブ復元");
             var ioStatus = CreateIoStatusReporter("アーカイブ復元");
-            AppendLog($"[{DateTime.Now:HH:mm:ss}] 復元先フォルダ: {destinationDirectoryPath}, バッファサイズ: {bufferSize:N0} バイト");
+            AppendLog($"[{DateTime.Now:HH:mm:ss}] 復元先フォルダ: {destinationDirectoryPath}, バッファサイズ: {bufferSize:N0} バイト, ACL 復元: {(restoreAcl ? "有効" : "無効")}");
 
             await ExecuteTapeOperationAsync(
                 "アーカイブフォルダ復元",
@@ -2310,7 +2490,8 @@ namespace SasahasoftTapeTestTool
                         ReportExtractionFailure,
                         (path, ex, skipped) => RecordDiskFailure("一時ファイル書き込み", path, ex, skipped),
                         (path, ex, skipped) => RecordDiskFailure("一時ファイル読み出し", path, ex, skipped),
-                        cancellationToken);
+                        cancellationToken,
+                        restoreAcl);
                     ioStatus("展開完了");
                     return $"{detectedFormat}データを {readBytes:N0} バイト読み出してフォルダへ復元しました。アクセス拒否によるスキップ: {skippedCount} 件。";
                 },
@@ -2327,7 +2508,8 @@ namespace SasahasoftTapeTestTool
         /// <returns>展開した形式の表示名("tar.gz" または "tar")。</returns>
         /// <exception cref="InvalidDataException">無効化されたアーカイブ、または tar/tar.gz として展開できない場合。</exception>
         private static string ExtractArchiveToDirectory(string archivePath, string destinationDirectoryPath,
-            Action<string, Exception, bool> reportFailure, Action<string, Exception, bool> reportReadFailure, CancellationToken cancellationToken)
+            Action<string, Exception, bool> reportFailure, Action<string, Exception, bool> reportReadFailure, CancellationToken cancellationToken,
+            bool restoreAcl = false)
         {
             ArchiveFormat detectedFormat;
             FileStream archiveFile;
@@ -2359,11 +2541,11 @@ namespace SasahasoftTapeTestTool
                 if (detectedFormat == ArchiveFormat.TarGz)
                 {
                     using var gzipStream = new GZipStream(inputStream, CompressionMode.Decompress);
-                    ArchiveExtraction.ExtractArchiveEntries(gzipStream, destinationDirectoryPath, reportFailure, cancellationToken);
+                    ArchiveExtraction.ExtractArchiveEntries(gzipStream, destinationDirectoryPath, reportFailure, cancellationToken, restoreAcl);
                     return "tar.gz";
                 }
 
-                ArchiveExtraction.ExtractArchiveEntries(inputStream, destinationDirectoryPath, reportFailure, cancellationToken);
+                ArchiveExtraction.ExtractArchiveEntries(inputStream, destinationDirectoryPath, reportFailure, cancellationToken, restoreAcl);
                 return "tar";
             }
         }

@@ -22,7 +22,8 @@ namespace SasahasoftTapeTestTool
             Stream archiveStream,
             string destinationDirectoryPath,
             Action<string, Exception, bool> reportFailure,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            bool restoreAcl = false)
         {
             ArgumentNullException.ThrowIfNull(archiveStream);
             ArgumentNullException.ThrowIfNull(reportFailure);
@@ -41,6 +42,8 @@ namespace SasahasoftTapeTestTool
 
             var deniedPaths = new Dictionary<string, Exception>(StringComparer.OrdinalIgnoreCase);
             var directoryTimes = new Dictionary<string, DateTimeOffset>(StringComparer.OrdinalIgnoreCase);
+            var directoryAcls = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var appliedAcls = new Dictionary<string, (bool IsDirectory, string Acl)>(StringComparer.OrdinalIgnoreCase);
             using var reader = new TarReader(new ArchiveSourceStream(archiveStream, cancellationToken), leaveOpen: true);
             while (reader.GetNextEntry(copyData: false) is { } entry)
             {
@@ -54,7 +57,7 @@ namespace SasahasoftTapeTestTool
                 var isDirectory = entry.EntryType is TarEntryType.Directory;
                 if (string.Equals(path, root, StringComparison.OrdinalIgnoreCase))
                 {
-                    if (isDirectory)
+                    if (isDirectory && !restoreAcl)
                     {
                         continue;
                     }
@@ -66,10 +69,18 @@ namespace SasahasoftTapeTestTool
                 {
                     // リンクエントリは既存の末尾リンク自体を置き換えるだけなので、末尾を辿らない。
                     EnsureNoLinkInPath(root, path, includeLast: entry.EntryType is not (TarEntryType.SymbolicLink or TarEntryType.HardLink));
+                    if (restoreAcl && entry.EntryType is not (TarEntryType.Directory or TarEntryType.RegularFile or TarEntryType.V7RegularFile))
+                        throw new IOException($"ACL 対応ではこの種類のエントリを復元できません: {entry.Name}");
+                    var acl = restoreAcl ? NtfsAclMetadata.Read(entry, path) : null;
                     if (isDirectory)
                     {
                         Directory.CreateDirectory(path);
                         directoryTimes[path] = entry.ModificationTime;
+                        if (acl is not null)
+                        {
+                            directoryAcls[path] = acl;
+                            appliedAcls[path] = (true, acl);
+                        }
                         continue;
                     }
 
@@ -103,6 +114,11 @@ namespace SasahasoftTapeTestTool
 
                         default:
                             entry.ExtractToFile(path, overwrite: true);
+                            if (acl is not null)
+                            {
+                                NtfsAclMetadata.Apply(path, isDirectory: false, acl);
+                                appliedAcls[path] = (false, acl);
+                            }
                             break;
                     }
                 }
@@ -137,6 +153,35 @@ namespace SasahasoftTapeTestTool
                     throw;
                 }
             }
+            foreach (var (path, acl) in directoryAcls.OrderByDescending(item => item.Key.Length))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                try
+                {
+                    EnsureNoLinkInPath(root, path, includeLast: true);
+                    NtfsAclMetadata.Apply(path, isDirectory: true, acl);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SecurityException)
+                {
+                    reportFailure(path, ex, false);
+                    throw;
+                }
+            }
+
+            foreach (var (path, acl) in appliedAcls)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                try
+                {
+                    EnsureNoLinkInPath(root, path, includeLast: true);
+                    NtfsAclMetadata.Verify(path, acl.IsDirectory, acl.Acl);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SecurityException)
+                {
+                    reportFailure(path, ex, false);
+                    throw;
+                }
+            }
         }
 
         /// <summary>Windowsで使えない文字を、標準のtar展開と同様に '_' へ置換する。</summary>
@@ -156,6 +201,7 @@ namespace SasahasoftTapeTestTool
             });
         }
 
+        /// <summary>エントリ名を展開先の絶対パスに変換し、範囲外や不正なパス要素を拒否する。</summary>
         private static string ResolveEntryPath(string root, string baseDirectory, string relativePath)
         {
             // Windowsが末尾の '.' や空白を除去して別のパスになる名前は拒否する。
@@ -169,6 +215,7 @@ namespace SasahasoftTapeTestTool
             return path;
         }
 
+        /// <summary>指定パスが展開先ルート自身またはその配下にあることを確認する。</summary>
         private static void EnsureInsideRoot(string root, string path)
         {
             var prefix = Path.EndsInDirectorySeparator(root) ? root : root + Path.DirectorySeparatorChar;
@@ -178,6 +225,7 @@ namespace SasahasoftTapeTestTool
             }
         }
 
+        /// <summary>展開先までの経路に既存のリンクが含まれていないことを確認する。</summary>
         private static void EnsureNoLinkInPath(string root, string path, bool includeLast)
         {
             var current = includeLast ? path : Path.GetDirectoryName(path);
@@ -192,6 +240,7 @@ namespace SasahasoftTapeTestTool
             }
         }
 
+        /// <summary>シンボリックリンクの参照先が安全な形式で展開先内を指すか検証する。</summary>
         private static void ValidateSymbolicLinkTarget(string root, string linkPath, string target)
         {
             var isAbsolute = Path.IsPathFullyQualified(target);
@@ -258,6 +307,7 @@ namespace SasahasoftTapeTestTool
             throw new IOException($"シンボリックリンクが循環しているか深すぎます: {linkPath} -> {target}");
         }
 
+        /// <summary>リンク作成の妨げになる既存ファイルまたはリンクを削除する。</summary>
         private static void DeleteExistingFile(string path)
         {
             // File.Deleteはディレクトリに対してアクセス拒否を返すため、種類の不一致は先に区別する。
@@ -269,6 +319,7 @@ namespace SasahasoftTapeTestTool
             File.Delete(path);
         }
 
+        /// <summary>復元先にハードリンクを作成し、OS のエラーを通知する。</summary>
         private static void CreateArchiveHardLink(string path, string target)
         {
             static string Extended(string value) => value.Length < 260 || value.StartsWith(@"\\?\", StringComparison.Ordinal)
@@ -289,6 +340,7 @@ namespace SasahasoftTapeTestTool
             }
         }
 
+        /// <summary>Windows 上にハードリンクを作成する Win32 API。</summary>
         [DllImport("kernel32.dll", EntryPoint = "CreateHardLinkW", CharSet = CharSet.Unicode, SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool CreateHardLinkNative(string fileName, string existingFileName, nint securityAttributes);
@@ -300,18 +352,25 @@ namespace SasahasoftTapeTestTool
         /// <summary>読取元の例外が、展開先の失敗として扱われないようにする。</summary>
         private sealed class ArchiveSourceStream(Stream source, CancellationToken cancellationToken) : Stream
         {
+            /// <inheritdoc />
             public override bool CanRead => true;
+            /// <inheritdoc />
             public override bool CanSeek => false;
+            /// <inheritdoc />
             public override bool CanWrite => false;
+            /// <inheritdoc />
             public override long Length => throw new NotSupportedException();
+            /// <inheritdoc />
             public override long Position
             {
                 get => throw new NotSupportedException();
                 set => throw new NotSupportedException();
             }
 
+            /// <inheritdoc />
             public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
 
+            /// <inheritdoc />
             public override int Read(Span<byte> buffer)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -325,9 +384,13 @@ namespace SasahasoftTapeTestTool
                 }
             }
 
+            /// <inheritdoc />
             public override void Flush() => throw new NotSupportedException();
+            /// <inheritdoc />
             public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+            /// <inheritdoc />
             public override void SetLength(long value) => throw new NotSupportedException();
+            /// <inheritdoc />
             public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
         }
     }

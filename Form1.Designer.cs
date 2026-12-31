@@ -50,6 +50,7 @@
             buttonWriteFolderTarGz = new Button();
             buttonRestoreFolderTarGz = new Button();
             buttonArchiveFormatToggle = new Button();
+            checkBoxArchiveAcl = new CheckBox();
             buttonEnableDriveCompression = new Button();
             buttonCheckDriveCompression = new Button();
             buttonCancelOperation = new Button();
@@ -67,6 +68,7 @@
             labelDiskFailures = new Label();
             splitLogs = new SplitContainer();
             panel1 = new Panel();
+            buttonCreateVirtualTapes = new Button();
             panel3 = new Panel();
             labelTapeMode = new Label();
             comboBoxTapeMode = new ComboBox();
@@ -76,7 +78,6 @@
             panelLoadedTapeInfo = new Panel();
             buttonRefreshLoadedTapeInfo = new Button();
             labelLoadedTapeInfo = new Label();
-            panel2 = new Panel();
             panel6 = new Panel();
             ((System.ComponentModel.ISupportInitialize)numericDriveIndex).BeginInit();
             ((System.ComponentModel.ISupportInitialize)numericFileIndex).BeginInit();
@@ -155,7 +156,7 @@
             // 
             // buttonWriteFile
             // 
-            buttonWriteFile.Location = new Point(316, 9);
+            buttonWriteFile.Location = new Point(409, 9);
             buttonWriteFile.Margin = new Padding(4, 5, 4, 5);
             buttonWriteFile.Name = "buttonWriteFile";
             buttonWriteFile.Size = new Size(313, 45);
@@ -166,7 +167,7 @@
             // 
             // buttonReadFile
             // 
-            buttonReadFile.Location = new Point(637, 9);
+            buttonReadFile.Location = new Point(730, 9);
             buttonReadFile.Margin = new Padding(4, 5, 4, 5);
             buttonReadFile.Name = "buttonReadFile";
             buttonReadFile.Size = new Size(313, 45);
@@ -224,7 +225,7 @@
             labelPartitionStatus.BorderStyle = BorderStyle.FixedSingle;
             labelPartitionStatus.Location = new Point(13, 979);
             labelPartitionStatus.Name = "labelPartitionStatus";
-            labelPartitionStatus.Size = new Size(1460, 44);
+            labelPartitionStatus.Size = new Size(1524, 44);
             labelPartitionStatus.TabIndex = 41;
             labelPartitionStatus.Text = "パーティション: 未取得";
             labelPartitionStatus.TextAlign = ContentAlignment.MiddleLeft;
@@ -265,7 +266,7 @@
             // labelBufferSize
             // 
             labelBufferSize.AutoSize = true;
-            labelBufferSize.Location = new Point(23, 173);
+            labelBufferSize.Location = new Point(226, 22);
             labelBufferSize.Margin = new Padding(4, 0, 4, 0);
             labelBufferSize.Name = "labelBufferSize";
             labelBufferSize.Size = new Size(146, 25);
@@ -274,7 +275,7 @@
             // 
             // numericBufferSizeKiB
             // 
-            numericBufferSizeKiB.Location = new Point(177, 170);
+            numericBufferSizeKiB.Location = new Point(284, 52);
             numericBufferSizeKiB.Margin = new Padding(4, 5, 4, 5);
             numericBufferSizeKiB.Maximum = new decimal(new int[] { 16384, 0, 0, 0 });
             numericBufferSizeKiB.Minimum = new decimal(new int[] { 1, 0, 0, 0 });
@@ -296,7 +297,7 @@
             // 
             // buttonWriteFolderTarGz
             // 
-            buttonWriteFolderTarGz.Location = new Point(316, 64);
+            buttonWriteFolderTarGz.Location = new Point(409, 64);
             buttonWriteFolderTarGz.Margin = new Padding(4, 5, 4, 5);
             buttonWriteFolderTarGz.Name = "buttonWriteFolderTarGz";
             buttonWriteFolderTarGz.Size = new Size(313, 89);
@@ -307,7 +308,7 @@
             // 
             // buttonRestoreFolderTarGz
             // 
-            buttonRestoreFolderTarGz.Location = new Point(637, 64);
+            buttonRestoreFolderTarGz.Location = new Point(730, 64);
             buttonRestoreFolderTarGz.Margin = new Padding(4, 5, 4, 5);
             buttonRestoreFolderTarGz.Name = "buttonRestoreFolderTarGz";
             buttonRestoreFolderTarGz.Size = new Size(313, 89);
@@ -318,18 +319,28 @@
             // 
             // buttonArchiveFormatToggle
             // 
-            buttonArchiveFormatToggle.Location = new Point(265, 163);
+            buttonArchiveFormatToggle.Location = new Point(409, 163);
             buttonArchiveFormatToggle.Margin = new Padding(4, 5, 4, 5);
             buttonArchiveFormatToggle.Name = "buttonArchiveFormatToggle";
-            buttonArchiveFormatToggle.Size = new Size(280, 45);
+            buttonArchiveFormatToggle.Size = new Size(229, 45);
             buttonArchiveFormatToggle.TabIndex = 20;
             buttonArchiveFormatToggle.Text = "アーカイブ形式";
             buttonArchiveFormatToggle.UseVisualStyleBackColor = true;
             buttonArchiveFormatToggle.Click += buttonArchiveFormatToggle_Click;
             // 
+            // checkBoxArchiveAcl
+            // 
+            checkBoxArchiveAcl.AutoSize = true;
+            checkBoxArchiveAcl.Location = new Point(17, 172);
+            checkBoxArchiveAcl.Name = "checkBoxArchiveAcl";
+            checkBoxArchiveAcl.Size = new Size(213, 29);
+            checkBoxArchiveAcl.TabIndex = 46;
+            checkBoxArchiveAcl.Text = "フォルダ ACL 保存・復元";
+            checkBoxArchiveAcl.UseVisualStyleBackColor = true;
+            // 
             // buttonEnableDriveCompression
             // 
-            buttonEnableDriveCompression.Location = new Point(553, 162);
+            buttonEnableDriveCompression.Location = new Point(646, 162);
             buttonEnableDriveCompression.Margin = new Padding(4, 5, 4, 5);
             buttonEnableDriveCompression.Name = "buttonEnableDriveCompression";
             buttonEnableDriveCompression.Size = new Size(203, 45);
@@ -340,7 +351,7 @@
             // 
             // buttonCheckDriveCompression
             // 
-            buttonCheckDriveCompression.Location = new Point(764, 162);
+            buttonCheckDriveCompression.Location = new Point(857, 162);
             buttonCheckDriveCompression.Margin = new Padding(4, 5, 4, 5);
             buttonCheckDriveCompression.Name = "buttonCheckDriveCompression";
             buttonCheckDriveCompression.Size = new Size(222, 45);
@@ -352,10 +363,10 @@
             // buttonCancelOperation
             // 
             buttonCancelOperation.Enabled = false;
-            buttonCancelOperation.Location = new Point(927, 9);
+            buttonCancelOperation.Location = new Point(907, 9);
             buttonCancelOperation.Margin = new Padding(4, 5, 4, 5);
             buttonCancelOperation.Name = "buttonCancelOperation";
-            buttonCancelOperation.Size = new Size(162, 45);
+            buttonCancelOperation.Size = new Size(119, 45);
             buttonCancelOperation.TabIndex = 23;
             buttonCancelOperation.Text = "キャンセル";
             buttonCancelOperation.UseVisualStyleBackColor = true;
@@ -378,7 +389,7 @@
             labelMediaExchange.Location = new Point(13, 443);
             labelMediaExchange.Margin = new Padding(4, 0, 4, 0);
             labelMediaExchange.Name = "labelMediaExchange";
-            labelMediaExchange.Size = new Size(1461, 25);
+            labelMediaExchange.Size = new Size(1525, 25);
             labelMediaExchange.TabIndex = 40;
             labelMediaExchange.Text = "メディア交換: 待機中";
             // 
@@ -389,14 +400,14 @@
             labelIoProgress.Location = new Point(13, 403);
             labelIoProgress.Margin = new Padding(4, 0, 4, 0);
             labelIoProgress.Name = "labelIoProgress";
-            labelIoProgress.Size = new Size(967, 25);
+            labelIoProgress.Size = new Size(1031, 25);
             labelIoProgress.TabIndex = 35;
             labelIoProgress.Text = "入出力進捗: 待機中";
             // 
             // labelIoElapsed
             // 
             labelIoElapsed.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-            labelIoElapsed.Location = new Point(988, 403);
+            labelIoElapsed.Location = new Point(1052, 403);
             labelIoElapsed.Margin = new Padding(4, 0, 4, 0);
             labelIoElapsed.Name = "labelIoElapsed";
             labelIoElapsed.Size = new Size(166, 25);
@@ -411,7 +422,7 @@
             labelTapePosition.Location = new Point(13, 1029);
             labelTapePosition.Margin = new Padding(4, 0, 4, 0);
             labelTapePosition.Name = "labelTapePosition";
-            labelTapePosition.Size = new Size(1460, 44);
+            labelTapePosition.Size = new Size(1524, 44);
             labelTapePosition.TabIndex = 38;
             labelTapePosition.Text = "現在テープ位置: 未取得";
             labelTapePosition.TextAlign = ContentAlignment.MiddleLeft;
@@ -424,7 +435,7 @@
             labelTapeBlockSize.Location = new Point(13, 1083);
             labelTapeBlockSize.Margin = new Padding(4, 0, 4, 0);
             labelTapeBlockSize.Name = "labelTapeBlockSize";
-            labelTapeBlockSize.Size = new Size(1461, 44);
+            labelTapeBlockSize.Size = new Size(1525, 44);
             labelTapeBlockSize.TabIndex = 39;
             labelTapeBlockSize.Text = "現在ブロックサイズ: 未取得";
             labelTapeBlockSize.TextAlign = ContentAlignment.MiddleLeft;
@@ -436,7 +447,7 @@
             statusStripIo.LayoutStyle = ToolStripLayoutStyle.HorizontalStackWithOverflow;
             statusStripIo.Location = new Point(0, 1135);
             statusStripIo.Name = "statusStripIo";
-            statusStripIo.Size = new Size(1486, 32);
+            statusStripIo.Size = new Size(1550, 32);
             statusStripIo.TabIndex = 0;
             // 
             // statusLabelIo
@@ -450,7 +461,7 @@
             // progressBarIo
             // 
             progressBarIo.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-            progressBarIo.Location = new Point(1161, 394);
+            progressBarIo.Location = new Point(1225, 394);
             progressBarIo.MarqueeAnimationSpeed = 30;
             progressBarIo.Name = "progressBarIo";
             progressBarIo.Size = new Size(313, 43);
@@ -465,7 +476,7 @@
             textBoxLog.Name = "textBoxLog";
             textBoxLog.ReadOnly = true;
             textBoxLog.ScrollBars = ScrollBars.Both;
-            textBoxLog.Size = new Size(726, 477);
+            textBoxLog.Size = new Size(757, 477);
             textBoxLog.TabIndex = 28;
             textBoxLog.WordWrap = false;
             // 
@@ -477,7 +488,7 @@
             textBoxDiskFailures.Name = "textBoxDiskFailures";
             textBoxDiskFailures.ReadOnly = true;
             textBoxDiskFailures.ScrollBars = ScrollBars.Both;
-            textBoxDiskFailures.Size = new Size(731, 452);
+            textBoxDiskFailures.Size = new Size(764, 452);
             textBoxDiskFailures.TabIndex = 0;
             textBoxDiskFailures.WordWrap = false;
             // 
@@ -486,7 +497,7 @@
             labelDiskFailures.Dock = DockStyle.Top;
             labelDiskFailures.Location = new Point(0, 0);
             labelDiskFailures.Name = "labelDiskFailures";
-            labelDiskFailures.Size = new Size(731, 25);
+            labelDiskFailures.Size = new Size(764, 25);
             labelDiskFailures.TabIndex = 1;
             labelDiskFailures.Text = "ディスク入出力の失敗 (実行中のみ保持)";
             // 
@@ -504,8 +515,8 @@
             // 
             splitLogs.Panel2.Controls.Add(textBoxDiskFailures);
             splitLogs.Panel2.Controls.Add(labelDiskFailures);
-            splitLogs.Size = new Size(1461, 477);
-            splitLogs.SplitterDistance = 726;
+            splitLogs.Size = new Size(1525, 477);
+            splitLogs.SplitterDistance = 757;
             splitLogs.TabIndex = 42;
             // 
             // panel1
@@ -519,8 +530,18 @@
             panel1.Controls.Add(comboBoxEraseType);
             panel1.Location = new Point(1111, 161);
             panel1.Name = "panel1";
-            panel1.Size = new Size(363, 220);
+            panel1.Size = new Size(427, 220);
             panel1.TabIndex = 29;
+            // 
+            // buttonCreateVirtualTapes
+            // 
+            buttonCreateVirtualTapes.Location = new Point(291, 9);
+            buttonCreateVirtualTapes.Name = "buttonCreateVirtualTapes";
+            buttonCreateVirtualTapes.Size = new Size(170, 45);
+            buttonCreateVirtualTapes.TabIndex = 43;
+            buttonCreateVirtualTapes.Text = "模擬媒体一括作成";
+            buttonCreateVirtualTapes.UseVisualStyleBackColor = true;
+            buttonCreateVirtualTapes.Click += CreateVirtualTapes;
             // 
             // panel3
             // 
@@ -537,6 +558,7 @@
             panel3.Controls.Add(buttonEnableDriveCompression);
             panel3.Controls.Add(buttonWriteFolderTarGz);
             panel3.Controls.Add(buttonArchiveFormatToggle);
+            panel3.Controls.Add(checkBoxArchiveAcl);
             panel3.Controls.Add(buttonRestoreFolderTarGz);
             panel3.Location = new Point(12, 161);
             panel3.Name = "panel3";
@@ -576,7 +598,6 @@
             // 
             panel5.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             panel5.BorderStyle = BorderStyle.FixedSingle;
-            panel5.Controls.Add(panel2);
             panel5.Controls.Add(buttonEjectTape);
             panel5.Controls.Add(labelDrive);
             panel5.Controls.Add(buttonRetensionTape);
@@ -584,9 +605,9 @@
             panel5.Controls.Add(buttonGetTapeStatus);
             panel5.Controls.Add(buttonGetDriveInfo);
             panel5.Controls.Add(buttonCancelOperation);
-            panel5.Location = new Point(314, 12);
+            panel5.Location = new Point(505, 12);
             panel5.Name = "panel5";
-            panel5.Size = new Size(1159, 61);
+            panel5.Size = new Size(1032, 61);
             panel5.TabIndex = 34;
             // 
             // panel4
@@ -594,7 +615,7 @@
             panel4.Dock = DockStyle.Bottom;
             panel4.Location = new Point(0, 966);
             panel4.Name = "panel4";
-            panel4.Size = new Size(1486, 169);
+            panel4.Size = new Size(1550, 169);
             panel4.TabIndex = 43;
             // 
             // panelLoadedTapeInfo
@@ -605,7 +626,7 @@
             panelLoadedTapeInfo.Controls.Add(labelLoadedTapeInfo);
             panelLoadedTapeInfo.Location = new Point(11, 79);
             panelLoadedTapeInfo.Name = "panelLoadedTapeInfo";
-            panelLoadedTapeInfo.Size = new Size(1462, 70);
+            panelLoadedTapeInfo.Size = new Size(1526, 70);
             panelLoadedTapeInfo.TabIndex = 44;
             // 
             // buttonRefreshLoadedTapeInfo
@@ -624,34 +645,28 @@
             labelLoadedTapeInfo.AutoEllipsis = true;
             labelLoadedTapeInfo.Location = new Point(185, 5);
             labelLoadedTapeInfo.Name = "labelLoadedTapeInfo";
-            labelLoadedTapeInfo.Size = new Size(1267, 60);
+            labelLoadedTapeInfo.Size = new Size(1331, 60);
             labelLoadedTapeInfo.TabIndex = 1;
             labelLoadedTapeInfo.Text = "セット中のテープ情報: 未確認。指定Indexを確認してください";
             labelLoadedTapeInfo.TextAlign = ContentAlignment.MiddleLeft;
             // 
-            // panel2
-            // 
-            panel2.Location = new Point(1208, 42);
-            panel2.Name = "panel2";
-            panel2.Size = new Size(8, 8);
-            panel2.TabIndex = 26;
-            // 
             // panel6
             // 
             panel6.BorderStyle = BorderStyle.FixedSingle;
+            panel6.Controls.Add(buttonCreateVirtualTapes);
             panel6.Controls.Add(buttonSelectVirtualTape);
             panel6.Controls.Add(comboBoxTapeMode);
             panel6.Controls.Add(labelTapeMode);
-            panel6.Location = new Point(11, 12);
+            panel6.Location = new Point(13, 12);
             panel6.Name = "panel6";
-            panel6.Size = new Size(297, 61);
+            panel6.Size = new Size(486, 61);
             panel6.TabIndex = 45;
             // 
             // Form1
             // 
             AutoScaleDimensions = new SizeF(10F, 25F);
             AutoScaleMode = AutoScaleMode.Font;
-            ClientSize = new Size(1486, 1167);
+            ClientSize = new Size(1550, 1167);
             Controls.Add(panel6);
             Controls.Add(panelLoadedTapeInfo);
             Controls.Add(labelPartitionStatus);
@@ -743,6 +758,7 @@
         private Button buttonRestoreFolderTarGz;
         /// <summary>アーカイブ形式(tar.gz / tar)の切り替えボタン。表示文字列は選択中の形式に応じて更新される。</summary>
         private Button buttonArchiveFormatToggle;
+        private CheckBox checkBoxArchiveAcl;
         /// <summary>「ドライブ圧縮を有効化」ボタン。</summary>
         private Button buttonEnableDriveCompression;
         /// <summary>「ドライブ圧縮状態を確認」ボタン。</summary>
@@ -778,7 +794,7 @@
         private Label labelTapeMode;
         private ComboBox comboBoxTapeMode;
         private Button buttonSelectVirtualTape;
-        private Panel panel2;
+        private Button buttonCreateVirtualTapes;
         private Panel panel6;
     }
 }

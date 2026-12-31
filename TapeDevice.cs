@@ -13,19 +13,33 @@ namespace SasahasoftTapeTestTool
     /// </summary>
     internal interface ITapeDevice : IDisposable
     {
+        /// <summary>模擬テープを使用している場合に true を返す。</summary>
         bool IsVirtual { get; }
+        /// <summary>現在位置から最大 count バイトを読み取り、実際の読み取り数と Win32 エラーコードを返す。</summary>
         int Read(byte[] buffer, int count, out int bytesRead);
+        /// <summary>現在位置へ count バイトを書き込み、実際の書き込み数と Win32 エラーコードを返す。</summary>
         int Write(byte[] buffer, int count, out int bytesWritten);
-        uint SetPosition(uint method, uint partition, uint offsetLow, uint offsetHigh);
+        /// <summary>Win32 の移動方式とパーティション、64 ビットの位置を指定してテープを移動する。</summary>
+        uint SetPosition(uint method, uint partition, uint offsetLow, uint offsetHigh, CancellationToken cancellationToken = default);
+        /// <summary>指定された位置種別のパーティションと 64 ビットのテープ位置を取得する。</summary>
         uint GetPosition(uint positionType, out uint partition, out uint offsetLow, out uint offsetHigh);
+        /// <summary>指定された種類と個数のテープマークを現在位置に書き込む。</summary>
         uint WriteMark(uint markType, uint count);
-        uint Erase(uint eraseType);
+        /// <summary>指定方式で媒体を消去し、キャンセル要求時も実際の完了結果を返す。中断要求自体のエラーはコールバックに通知する。</summary>
+        uint Erase(uint eraseType, CancellationToken cancellationToken, Action<int> reportCancellationError);
+        /// <summary>ドライブの現在の状態を Win32 エラーコードとして取得する。</summary>
         uint GetStatus();
+        /// <summary>アンロードや張力調整などの媒体準備操作を行う。</summary>
         uint Prepare(uint operation);
+        /// <summary>指定方式、個数、サイズで媒体のパーティションを再構成する。</summary>
         uint CreatePartition(uint method, uint count, uint size);
+        /// <summary>ドライブの機能と設定を取得する。</summary>
         uint GetParameters(ref TapeGetDriveParameters parameters);
+        /// <summary>媒体の容量、ブロックサイズ、パーティション情報を取得する。</summary>
         uint GetParameters(ref TapeGetMediaParameters parameters);
+        /// <summary>ドライブの圧縮などの設定を変更する。</summary>
         uint SetParameters(ref TapeSetDriveParameters parameters);
+        /// <summary>SCSI パススルー要求を送信し、応答を同じパケットに格納する。</summary>
         void SendScsiCommand(ref ScsiPassThroughWithBuffers packet);
     }
 
@@ -39,10 +53,13 @@ namespace SasahasoftTapeTestTool
 
         private readonly SafeFileHandle _handle;
 
+        /// <summary>物理テープハンドルを受け取り、その所有権を保持する。</summary>
         public PhysicalTapeDevice(SafeFileHandle handle) => _handle = handle;
 
+        /// <inheritdoc />
         public bool IsVirtual => false;
 
+        /// <inheritdoc />
         public int Read(byte[] buffer, int count, out int bytesRead)
         {
             var ok = ReadFile(_handle, buffer, (uint)count, out var read, nint.Zero);
@@ -51,6 +68,7 @@ namespace SasahasoftTapeTestTool
             return error;
         }
 
+        /// <inheritdoc />
         public int Write(byte[] buffer, int count, out int bytesWritten)
         {
             var ok = WriteFile(_handle, buffer, (uint)count, out var written, nint.Zero);
@@ -59,37 +77,60 @@ namespace SasahasoftTapeTestTool
             return error;
         }
 
-        public uint SetPosition(uint method, uint partition, uint offsetLow, uint offsetHigh)
-            => SetTapePosition(_handle, method, partition, offsetLow, offsetHigh, false);
+        /// <inheritdoc />
+        public uint SetPosition(uint method, uint partition, uint offsetLow, uint offsetHigh, CancellationToken cancellationToken = default)
+        {
+            if (!cancellationToken.CanBeCanceled)
+                return SetTapePosition(_handle, method, partition, offsetLow, offsetHigh, false);
 
+            return CancellableTapePosition.Run(
+                () => SetTapePosition(_handle, method, partition, offsetLow, offsetHigh, false), cancellationToken);
+        }
+
+        /// <inheritdoc />
         public uint GetPosition(uint positionType, out uint partition, out uint offsetLow, out uint offsetHigh)
             => GetTapePosition(_handle, positionType, out partition, out offsetLow, out offsetHigh);
 
+        /// <inheritdoc />
         public uint WriteMark(uint markType, uint count) => WriteTapemark(_handle, markType, count, false);
 
-        public uint Erase(uint eraseType) => EraseTape(_handle, eraseType, false);
+        /// <inheritdoc />
+        public uint Erase(uint eraseType, CancellationToken cancellationToken, Action<int> reportCancellationError)
+        {
+            if (!cancellationToken.CanBeCanceled)
+                return EraseTape(_handle, eraseType, false);
+            return CancellableTapePosition.Run(() => EraseTape(_handle, eraseType, false), cancellationToken,
+                "テープ消去", keepSuccessfulResult: true, reportCancellationError);
+        }
 
+        /// <inheritdoc />
         public uint GetStatus() => GetTapeStatus(_handle);
 
+        /// <inheritdoc />
         public uint Prepare(uint operation) => PrepareTape(_handle, operation, false);
 
+        /// <inheritdoc />
         public uint CreatePartition(uint method, uint count, uint size) => CreateTapePartition(_handle, method, count, size);
 
+        /// <inheritdoc />
         public uint GetParameters(ref TapeGetDriveParameters parameters)
         {
             var size = (uint)Marshal.SizeOf<TapeGetDriveParameters>();
             return GetTapeParameters(_handle, GetTapeDriveInformation, ref size, ref parameters);
         }
 
+        /// <inheritdoc />
         public uint GetParameters(ref TapeGetMediaParameters parameters)
         {
             var size = (uint)Marshal.SizeOf<TapeGetMediaParameters>();
             return GetTapeParameters(_handle, GetTapeMediaInformation, ref size, ref parameters);
         }
 
+        /// <inheritdoc />
         public uint SetParameters(ref TapeSetDriveParameters parameters)
             => SetTapeParameters(_handle, SetTapeDriveInformation, ref parameters);
 
+        /// <inheritdoc />
         public void SendScsiCommand(ref ScsiPassThroughWithBuffers packet)
         {
             var packetSize = (uint)Marshal.SizeOf<ScsiPassThroughWithBuffers>();
@@ -106,6 +147,7 @@ namespace SasahasoftTapeTestTool
             EnsureWin32Success(result, "SCSI MODE SELECT に失敗しました。");
         }
 
+        /// <summary>デバイスからデータを読み込む Win32 API。</summary>
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool ReadFile(
             SafeFileHandle hFile,
@@ -114,6 +156,7 @@ namespace SasahasoftTapeTestTool
             out uint lpNumberOfBytesRead,
             nint lpOverlapped);
 
+        /// <summary>デバイスへデータを書き込む Win32 API。</summary>
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool WriteFile(
             SafeFileHandle hFile,
@@ -122,6 +165,7 @@ namespace SasahasoftTapeTestTool
             out uint lpNumberOfBytesWritten,
             nint lpOverlapped);
 
+        /// <summary>テープの位置を設定する Win32 API。</summary>
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern uint SetTapePosition(
             SafeFileHandle hDevice,
@@ -131,6 +175,7 @@ namespace SasahasoftTapeTestTool
             uint dwOffsetHigh,
             bool bImmediate);
 
+        /// <summary>テープの現在位置を取得する Win32 API。</summary>
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern uint GetTapePosition(
             SafeFileHandle hDevice,
@@ -139,6 +184,7 @@ namespace SasahasoftTapeTestTool
             out uint lpdwOffsetLow,
             out uint lpdwOffsetHigh);
 
+        /// <summary>テープマークを書き込む Win32 API。</summary>
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern uint WriteTapemark(
             SafeFileHandle hDevice,
@@ -146,18 +192,22 @@ namespace SasahasoftTapeTestTool
             uint dwTapemarkCount,
             bool bImmediate);
 
+        /// <summary>テープ媒体を消去する Win32 API。</summary>
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern uint EraseTape(
             SafeFileHandle hDevice,
             uint dwEraseType,
             bool bImmediate);
 
+        /// <summary>テープドライブの状態を取得する Win32 API。</summary>
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern uint GetTapeStatus(SafeFileHandle hDevice);
 
+        /// <summary>媒体のアンロードや張力調整を行う Win32 API。</summary>
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern uint PrepareTape(SafeFileHandle hDevice, uint dwOperation, bool bImmediate);
 
+        /// <summary>テープのパーティションを再構成する Win32 API。</summary>
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern uint CreateTapePartition(
             SafeFileHandle hDevice,
@@ -165,6 +215,7 @@ namespace SasahasoftTapeTestTool
             uint dwCount,
             uint dwSize);
 
+        /// <summary>ドライブ情報を取得する Win32 API。</summary>
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern uint GetTapeParameters(
             SafeFileHandle hDevice,
@@ -172,6 +223,7 @@ namespace SasahasoftTapeTestTool
             ref uint lpdwSize,
             ref TapeGetDriveParameters lpTapeInformation);
 
+        /// <summary>媒体情報を取得する Win32 API。</summary>
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern uint GetTapeParameters(
             SafeFileHandle hDevice,
@@ -179,12 +231,14 @@ namespace SasahasoftTapeTestTool
             ref uint lpdwSize,
             ref TapeGetMediaParameters lpTapeInformation);
 
+        /// <summary>ドライブ設定を変更する Win32 API。</summary>
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern uint SetTapeParameters(
             SafeFileHandle hDevice,
             uint dwOperation,
             ref TapeSetDriveParameters lpTapeInformation);
 
+        /// <summary>SCSI パススルー要求を送信する Win32 API。</summary>
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool DeviceIoControl(
             SafeFileHandle hDevice,
@@ -196,6 +250,7 @@ namespace SasahasoftTapeTestTool
             out uint lpBytesReturned,
             nint lpOverlapped);
 
+        /// <summary>Win32 API の失敗時にエラーコードと説明を含む例外を送出する。</summary>
         private static void EnsureWin32Success(bool result, string operationName)
         {
             if (!result)
@@ -206,6 +261,7 @@ namespace SasahasoftTapeTestTool
             }
         }
 
+        /// <summary>所有している物理デバイスのハンドルを閉じる。</summary>
         public void Dispose() => _handle.Dispose();
     }
 
@@ -224,16 +280,22 @@ namespace SasahasoftTapeTestTool
 
         private readonly IVirtualTape _tape;
 
+        /// <summary>所有権を移さず、模擬媒体を共通デバイス操作に接続する。</summary>
         public VirtualTapeDevice(IVirtualTape tape) => _tape = tape;
 
+        /// <inheritdoc />
         public bool IsVirtual => true;
 
+        /// <inheritdoc />
         public int Read(byte[] buffer, int count, out int bytesRead) => _tape.Read(buffer, count, out bytesRead);
 
+        /// <inheritdoc />
         public int Write(byte[] buffer, int count, out int bytesWritten) => _tape.Write(buffer, count, out bytesWritten);
 
-        public uint SetPosition(uint method, uint partition, uint offsetLow, uint offsetHigh)
+        /// <inheritdoc />
+        public uint SetPosition(uint method, uint partition, uint offsetLow, uint offsetHigh, CancellationToken cancellationToken = default)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (partition != 0)
             {
                 throw new NotSupportedException("模擬テープはパーティション操作に対応していません。");
@@ -243,12 +305,13 @@ namespace SasahasoftTapeTestTool
             return method switch
             {
                 TapeRewind => (uint)_tape.Rewind(),
-                TapeSpaceFilemarks => (uint)_tape.SpaceFilemarks(offset),
+                TapeSpaceFilemarks => (uint)_tape.SpaceFilemarks(offset, cancellationToken),
                 TapeAbsoluteBlock or TapeLogicalBlock => (uint)_tape.Seek(offset),
                 _ => throw new NotSupportedException($"模擬テープは指定の移動方法に対応していません。Method={method}")
             };
         }
 
+        /// <inheritdoc />
         public uint GetPosition(uint positionType, out uint partition, out uint offsetLow, out uint offsetHigh)
         {
             var position = _tape.Position;
@@ -258,6 +321,7 @@ namespace SasahasoftTapeTestTool
             return 0;
         }
 
+        /// <inheritdoc />
         public uint WriteMark(uint markType, uint count)
         {
             if (markType != TapeFilemarks)
@@ -277,12 +341,14 @@ namespace SasahasoftTapeTestTool
             return 0;
         }
 
+        /// <inheritdoc />
         public uint GetStatus()
         {
             _ = _tape.Position;
             return 0;
         }
 
+        /// <inheritdoc />
         public uint GetParameters(ref TapeGetDriveParameters parameters)
         {
             _ = _tape.Position;
@@ -297,6 +363,7 @@ namespace SasahasoftTapeTestTool
             return 0;
         }
 
+        /// <inheritdoc />
         public uint GetParameters(ref TapeGetMediaParameters parameters)
         {
             parameters = new TapeGetMediaParameters
@@ -309,20 +376,27 @@ namespace SasahasoftTapeTestTool
             return 0;
         }
 
-        public uint Erase(uint eraseType) => throw Unsupported("テープ消去");
+        /// <inheritdoc />
+        public uint Erase(uint eraseType, CancellationToken cancellationToken, Action<int> reportCancellationError) => throw Unsupported("テープ消去");
 
+        /// <inheritdoc />
         public uint Prepare(uint operation) => throw Unsupported("イジェクト・リテンション");
 
+        /// <inheritdoc />
         public uint CreatePartition(uint method, uint count, uint size) => throw Unsupported("パーティション操作");
 
+        /// <inheritdoc />
         public uint SetParameters(ref TapeSetDriveParameters parameters) => throw Unsupported("ドライブ設定の変更");
 
+        /// <inheritdoc />
         public void SendScsiCommand(ref ScsiPassThroughWithBuffers packet) => throw Unsupported("SCSIコマンド");
 
+        /// <summary>媒体の寿命は所有側が管理するため、ここでは閉じない。</summary>
         public void Dispose()
         {
         }
 
+        /// <summary>模擬媒体で未対応の操作を示す例外を生成する。</summary>
         private static NotSupportedException Unsupported(string operationName)
             => new($"模擬テープは{operationName}に対応していません。");
     }

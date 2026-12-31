@@ -17,6 +17,7 @@ namespace SasahasoftTapeTestTool
         private IVirtualTape? _tape;
         private string? _tapePath;
 
+        /// <summary>媒体選択に必要なフォーム部品と通知先を設定する。</summary>
         internal VirtualTapeController(
             Form owner,
             ComboBox tapeModeSelector,
@@ -44,15 +45,21 @@ namespace SasahasoftTapeTestTool
             _physicalWindowTitle = owner.Text;
         }
 
+        /// <summary>模擬ドライブが選択されているかを返す。</summary>
         internal bool UseVirtualTape { get; private set; }
+        /// <summary>選択中の模擬媒体を返す。未選択時は null。</summary>
         internal IVirtualTape? Tape => _tape;
+        /// <summary>模擬媒体の選択または作成に最後に使ったフォルダ。</summary>
+        internal string? LastDirectory { get; set; }
 
+        /// <summary>ドライブ選択を内部状態と画面に反映する。</summary>
         internal void ModeChanged()
         {
             UseVirtualTape = _tapeModeSelector.SelectedIndex == 1;
             UpdateUi();
         }
 
+        /// <summary>操作状態とドライブ種別に応じて選択欄とタイトルを更新する。</summary>
         internal void UpdateUi()
         {
             var idle = _isOperationIdle();
@@ -62,6 +69,7 @@ namespace SasahasoftTapeTestTool
                 ? $"{_physicalWindowTitle} — 模擬: {(_tapePath ?? "媒体未選択")}" : _physicalWindowTitle;
         }
 
+        /// <summary>処理中のドライブ・媒体切り替えを制限する。</summary>
         internal void SetUiEnabled(bool enabled)
         {
             _tapeModeSelector.Enabled = enabled;
@@ -69,6 +77,7 @@ namespace SasahasoftTapeTestTool
             _driveIndexSelector.Enabled = enabled && !UseVirtualTape;
         }
 
+        /// <summary>模擬媒体を作成または選択し、交換時は現在と異なる媒体を装填する。</summary>
         internal bool SelectTape(bool exchange)
         {
             var choice = MessageBox.Show(_owner,
@@ -87,10 +96,12 @@ namespace SasahasoftTapeTestTool
                     Filter = "模擬媒体ファイル (*.sttape)|*.sttape|すべてのファイル (*.*)|*.*",
                     DefaultExt = "sttape",
                     AddExtension = true,
-                    OverwritePrompt = false
+                    OverwritePrompt = false,
+                    InitialDirectory = LastDirectory ?? string.Empty
                 };
                 if (dialog.ShowDialog(_owner) != DialogResult.OK) return false;
                 path = dialog.FileName;
+                LastDirectory = Path.GetDirectoryName(Path.GetFullPath(path));
                 using var capacityDialog = new VirtualTapeCapacityForm();
                 if (capacityDialog.ShowDialog(_owner) != DialogResult.OK) return false;
                 capacity = capacityDialog.CapacityBytes;
@@ -101,10 +112,12 @@ namespace SasahasoftTapeTestTool
                 {
                     Title = "既存の模擬媒体ファイルを開く",
                     Filter = "模擬媒体ファイル (*.sttape)|*.sttape|すべてのファイル (*.*)|*.*",
-                    CheckFileExists = true
+                    CheckFileExists = true,
+                    InitialDirectory = LastDirectory ?? string.Empty
                 };
                 if (dialog.ShowDialog(_owner) != DialogResult.OK) return false;
                 path = dialog.FileName;
+                LastDirectory = Path.GetDirectoryName(Path.GetFullPath(path));
             }
 
             try
@@ -143,6 +156,7 @@ namespace SasahasoftTapeTestTool
             }
         }
 
+        /// <summary>保持している模擬媒体を閉じる。</summary>
         public void Dispose()
         {
             _tape?.Dispose();

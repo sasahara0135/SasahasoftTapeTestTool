@@ -15,6 +15,7 @@ namespace SasahasoftTapeTestTool
         private readonly Action<ITapeDevice> _writeSingleFileMark;
         private readonly Func<int, string, IOException> _createDetailedWin32Exception;
 
+        /// <summary>複数巻の書き込みに必要なテープ操作を設定する。</summary>
         internal MultiVolumeStreamingWriter(
             Func<ITapeDevice, uint> getMediaBlockSize,
             Action<int, uint> validateTapeBufferSize,
@@ -38,7 +39,8 @@ namespace SasahasoftTapeTestTool
             Func<int, bool> requestNextTape,
             CancellationToken cancellationToken,
             Action<string, Exception, bool> reportDiskFailure,
-            Action<TapeVolumeInfo, string> reportLoadedTapeInfo)
+            Action<TapeVolumeInfo, string> reportLoadedTapeInfo,
+            bool includeAcl = false)
         {
             var mediaBlockSize = _getMediaBlockSize(handle);
             _validateTapeBufferSize(bufferSize, mediaBlockSize);
@@ -56,7 +58,7 @@ namespace SasahasoftTapeTestTool
             tapeStream.VolumeWritten = info => reportLoadedTapeInfo(info, "書き込み済み");
             reportLoadedTapeInfo(tapeStream.CurrentVolumeInfo, "書き込み済み");
 
-            CreateArchiveWithAccessSkipping(sourceDirectoryPath, tapeStream, reportDiskFailure, cancellationToken);
+            CreateArchiveWithAccessSkipping(sourceDirectoryPath, tapeStream, reportDiskFailure, cancellationToken, includeAcl);
             tapeStream.Complete();
             _writeSingleFileMark(handle);
             return tapeStream.GetWriteStatistics();
@@ -85,6 +87,7 @@ namespace SasahasoftTapeTestTool
             private int _maximumWriteSize;
             private bool _completed;
 
+            /// <summary>巻情報とバッファーを初期化し、最初の巻ヘッダーを書き込む。</summary>
             public MultiVolumeTarWriteStream(
                 MultiVolumeStreamingWriter owner,
                 ITapeDevice handle,
@@ -125,24 +128,33 @@ namespace SasahasoftTapeTestTool
                 WriteVolumeHeader();
             }
 
+            /// <summary>巻ヘッダーを書き込んだときに巻情報を通知する。</summary>
             public Action<TapeVolumeInfo>? VolumeWritten { get; set; }
+            /// <summary>現在のアーカイブ ID、巻番号、保存元。</summary>
             public TapeVolumeInfo CurrentVolumeInfo => new(_archiveId, _volume, DecodeSourcePath(_sourcePathBytes));
+            /// <inheritdoc />
             public override bool CanRead => false;
+            /// <inheritdoc />
             public override bool CanSeek => false;
+            /// <inheritdoc />
             public override bool CanWrite => !_completed;
+            /// <inheritdoc />
             public override long Length => throw new NotSupportedException();
+            /// <inheritdoc />
             public override long Position
             {
                 get => throw new NotSupportedException();
                 set => throw new NotSupportedException();
             }
 
+            /// <inheritdoc />
             public override void Flush()
             {
                 ThrowIfCompleted();
                 FlushPayloadRecord();
             }
 
+            /// <inheritdoc />
             public override void Write(byte[] buffer, int offset, int count)
             {
                 ArgumentNullException.ThrowIfNull(buffer);
@@ -156,6 +168,7 @@ namespace SasahasoftTapeTestTool
                 Write(buffer.AsSpan(offset, count));
             }
 
+            /// <inheritdoc />
             public override void Write(ReadOnlySpan<byte> buffer)
             {
                 ThrowIfCompleted();
@@ -173,10 +186,14 @@ namespace SasahasoftTapeTestTool
                 }
             }
 
+            /// <inheritdoc />
             public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+            /// <inheritdoc />
             public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+            /// <inheritdoc />
             public override void SetLength(long value) => throw new NotSupportedException();
 
+            /// <summary>残りのペイロードと終了レコードを書き込み、ストリームを完了状態にする。</summary>
             public void Complete()
             {
                 ThrowIfCompleted();
@@ -186,9 +203,11 @@ namespace SasahasoftTapeTestTool
                 _progressCallback?.Invoke(_payloadBytes);
             }
 
+            /// <summary>物理レコードの書き込み回数、サイズ範囲、累計バイト数を返す。</summary>
             public (long WriteCallCount, int MinimumWriteSize, int MaximumWriteSize, long TotalBytesWritten) GetWriteStatistics()
                 => (_writeCalls, _writeCalls == 0 ? 0 : _minimumWriteSize, _maximumWriteSize, _totalTapeBytes);
 
+            /// <summary>バッファー内の tar データをレコードとして書き出し、進捗を通知する。</summary>
             private void FlushPayloadRecord()
             {
                 if (_payloadCount == 0)
@@ -204,6 +223,7 @@ namespace SasahasoftTapeTestTool
                 _progressCallback?.Invoke(_payloadBytes);
             }
 
+            /// <summary>チェックサム付きデータレコードを書き、媒体終端では次巻で再試行する。</summary>
             private void WriteDataRecordWithRetry(byte[] payload)
             {
                 while (true)
@@ -228,6 +248,7 @@ namespace SasahasoftTapeTestTool
                 }
             }
 
+            /// <summary>現在の巻ヘッダーを書き、容量不足なら媒体交換後に再試行する。</summary>
             private void WriteVolumeHeader()
             {
                 while (true)
@@ -243,6 +264,7 @@ namespace SasahasoftTapeTestTool
                 }
             }
 
+            /// <summary>アーカイブの終了レコードを書き、必要なら媒体交換して再試行する。</summary>
             private void WriteEndRecord()
             {
                 while (true)
@@ -261,6 +283,7 @@ namespace SasahasoftTapeTestTool
                 }
             }
 
+            /// <summary>固定ブロック媒体に合わせてレコード末尾をゼロで埋める。</summary>
             private static byte[] PadMultiVolumeRecord(byte[] raw, int blockSize)
             {
                 if (blockSize <= 1)
@@ -280,6 +303,7 @@ namespace SasahasoftTapeTestTool
                 return padded;
             }
 
+            /// <summary>物理レコードを書き、媒体終端なら false、その他の失敗なら例外を返す。</summary>
             private bool TryWritePhysicalRecord(byte[] record)
             {
                 var error = _handle.Write(record, record.Length, out var written);
@@ -305,6 +329,7 @@ namespace SasahasoftTapeTestTool
                 throw _owner._createDetailedWin32Exception(error, "複数巻tarレコードの書き込みに失敗しました。");
             }
 
+            /// <summary>次巻を要求して巻き戻し、交換後のブロックサイズを確認する。</summary>
             private void AdvanceToNextTape()
             {
                 _cancellationToken.ThrowIfCancellationRequested();
@@ -314,6 +339,7 @@ namespace SasahasoftTapeTestTool
                     throw new OperationCanceledException(_cancellationToken);
                 }
 
+                _cancellationToken.ThrowIfCancellationRequested();
                 _owner._rewindTape(_handle);
                 var mediaBlockSize = _owner._getMediaBlockSize(_handle);
                 _owner._validateTapeBufferSize(_payloadBuffer.Length + MultiVolumeRecordHeaderLength, mediaBlockSize);
@@ -326,12 +352,14 @@ namespace SasahasoftTapeTestTool
                 _volume = nextVolume;
             }
 
+            /// <summary>書き込み完了後またはキャンセル要求後の操作を拒否する。</summary>
             private void ThrowIfCompleted()
             {
                 ObjectDisposedException.ThrowIf(_completed, this);
                 _cancellationToken.ThrowIfCancellationRequested();
             }
 
+            /// <summary>未完了データは書き出さず、基底ストリームを破棄する。</summary>
             protected override void Dispose(bool disposing)
             {
                 // Complete is explicit: disposal must never emit a partial archive or hide an earlier exception.

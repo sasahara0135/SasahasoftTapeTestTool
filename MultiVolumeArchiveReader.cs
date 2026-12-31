@@ -28,7 +28,8 @@ namespace SasahasoftTapeTestTool
             Action<ITapeDevice> rewindTape,
             Func<string, string, Action<string, Exception, bool>, Action<string, Exception, bool>, CancellationToken, string> extractArchiveToDirectory,
             Action<string> deleteTemporaryFileIfExists,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            bool restoreAcl = false)
         {
             var mediaBlockSize = getMediaBlockSize(handle);
             validateTapeBufferSize(bufferSize, mediaBlockSize);
@@ -61,7 +62,7 @@ namespace SasahasoftTapeTestTool
                     rewindTape,
                     cancellationToken);
                 archiveStream.VolumeChecked = (info, matches) => reportLoadedTapeInfo(info, matches ? "復元時に照合済み" : "不一致: 復元中止");
-                ArchiveExtraction.ExtractArchiveEntries(archiveStream, destinationDirectoryPath, reportExtractionFailure, cancellationToken);
+                ArchiveExtraction.ExtractArchiveEntries(archiveStream, destinationDirectoryPath, reportExtractionFailure, cancellationToken, restoreAcl);
                 var drainBuffer = new byte[81920];
                 while (archiveStream.Read(drainBuffer, 0, drainBuffer.Length) > 0)
                 {
@@ -175,6 +176,7 @@ namespace SasahasoftTapeTestTool
             private int _payloadLength;
             private bool _endRecordRead;
 
+            /// <summary>媒体操作、交換、進捗通知を受け取り、複数巻の読み出し状態を初期化する。</summary>
             public MultiVolumeTarReadStream(
                 ITapeDevice handle,
                 int bufferSize,
@@ -199,19 +201,28 @@ namespace SasahasoftTapeTestTool
                 _cancellationToken = cancellationToken;
             }
 
+            /// <summary>巻ヘッダーの照合結果を通知する。</summary>
             public Action<TapeVolumeInfo, bool>? VolumeChecked { get; set; }
+            /// <summary>呼び出し元に渡した tar データの累計バイト数。</summary>
             public long TotalPayloadBytes { get; private set; }
+            /// <summary>正常な終了レコードを読み取ったかを返す。</summary>
             public bool HasReachedEndRecord => _endRecordRead;
+            /// <inheritdoc />
             public override bool CanRead => true;
+            /// <inheritdoc />
             public override bool CanSeek => false;
+            /// <inheritdoc />
             public override bool CanWrite => false;
+            /// <inheritdoc />
             public override long Length => throw new NotSupportedException();
+            /// <inheritdoc />
             public override long Position
             {
                 get => throw new NotSupportedException();
                 set => throw new NotSupportedException();
             }
 
+            /// <inheritdoc />
             public override int Read(byte[] buffer, int offset, int count)
             {
                 ArgumentNullException.ThrowIfNull(buffer);
@@ -225,6 +236,7 @@ namespace SasahasoftTapeTestTool
                 return Read(buffer.AsSpan(offset, count));
             }
 
+            /// <inheritdoc />
             public override int Read(Span<byte> destination)
             {
                 _cancellationToken.ThrowIfCancellationRequested();
@@ -251,11 +263,16 @@ namespace SasahasoftTapeTestTool
                 return totalCopied;
             }
 
+            /// <inheritdoc />
             public override void Flush() => throw new NotSupportedException();
+            /// <inheritdoc />
             public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+            /// <inheritdoc />
             public override void SetLength(long value) => throw new NotSupportedException();
+            /// <inheritdoc />
             public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
 
+            /// <summary>次のレコードを読み、巻・連番・チェックサムを検証してペイロードを準備する。</summary>
             private bool LoadNextPayloadRecord()
             {
                 while (true)
@@ -330,6 +347,7 @@ namespace SasahasoftTapeTestTool
                 }
             }
 
+            /// <summary>次巻への交換を依頼し、ブロックサイズと巻ヘッダーを検証する。</summary>
             private void AdvanceToNextTape()
             {
                 var nextVolume = checked(_volume + 1);
@@ -338,6 +356,7 @@ namespace SasahasoftTapeTestTool
                     throw new OperationCanceledException(_cancellationToken);
                 }
 
+                _cancellationToken.ThrowIfCancellationRequested();
                 _rewindTape(_handle);
                 var mediaBlockSize = _getMediaBlockSize(_handle);
                 _validateTapeBufferSize(_recordBuffer.Length, mediaBlockSize);
@@ -357,6 +376,7 @@ namespace SasahasoftTapeTestTool
                 ValidateVolumeHeader(read);
             }
 
+            /// <summary>読み取った巻ヘッダーのアーカイブ ID と巻番号を照合する。</summary>
             private void ValidateVolumeHeader(int read)
             {
                 if (read < 28 || !IsMultiVolumeHeader(_recordBuffer.AsSpan(0, read)))

@@ -7,15 +7,25 @@ namespace SasahasoftTapeTestTool
 {
     internal interface IVirtualTape : IDisposable
     {
+        /// <summary>次のレコードを読み取り、FileMark または終端はエラーコードで通知する。</summary>
         int Read(byte[] buffer, int count, out int bytesRead);
+        /// <summary>現在位置へレコードを書き、以降の論理データを置き換える。</summary>
         int Write(byte[] buffer, int count, out int bytesWritten);
+        /// <summary>媒体先頭へ位置を戻す。</summary>
         int Rewind();
-        int SpaceFilemarks(long count);
+        /// <summary>正数なら前方、負数なら後方に指定個数の FileMark を移動する。</summary>
+        int SpaceFilemarks(long count, CancellationToken cancellationToken = default);
+        /// <summary>現在のレコード境界を表す位置。</summary>
         long Position { get; }
+        /// <summary>指定したレコード境界へ移動する。</summary>
         int Seek(long position);
+        /// <summary>現在位置に FileMark を書き込む。</summary>
         int WriteFilemark();
+        /// <summary>ペイロードに使用できる容量をバイト数で返す。</summary>
         long Capacity { get; }
+        /// <summary>現在の論理媒体の未使用ペイロード容量を返す。</summary>
         long Remaining { get; }
+        /// <summary>新規または既存の媒体を開いて現在の媒体と交換する。</summary>
         void Mount(string path, long capacity, bool createNew);
     }
 
@@ -48,10 +58,14 @@ namespace SasahasoftTapeTestTool
 
         private readonly struct Entry
         {
+            /// <summary>レコードの格納位置、長さ、累計使用量を保持する。</summary>
             public Entry(long offset, int length, long usedAfter)
             { Offset = offset; Length = length; UsedAfter = usedAfter; }
+            /// <summary>媒体ファイル内のレコード開始位置。</summary>
             public long Offset { get; }
+            /// <summary>ペイロード長。FileMark は負値。</summary>
             public int Length { get; }
+            /// <summary>このレコードまでに使用されたペイロード容量。</summary>
             public long UsedAfter { get; }
         }
 
@@ -78,8 +92,11 @@ namespace SasahasoftTapeTestTool
             catch { stream.Dispose(); throw; }
         }
 
+        /// <inheritdoc />
         public long Capacity { get { ThrowIfUnavailable(); return capacity; } }
+        /// <inheritdoc />
         public long Position { get { ThrowIfUnavailable(); return position; } }
+        /// <inheritdoc />
         public long Remaining { get { ThrowIfUnavailable(); return capacity - used; } }
 
         /// <summary>Open the replacement first; on failure the mounted medium is unchanged.</summary>
@@ -98,6 +115,7 @@ namespace SasahasoftTapeTestTool
             previous.Dispose();
         }
 
+        /// <inheritdoc />
         public int Read(byte[] buffer, int count, out int bytesRead)
         {
             bytesRead = 0;
@@ -132,6 +150,7 @@ namespace SasahasoftTapeTestTool
             catch (UnauthorizedAccessException) { faulted = true; return IoDevice; }
         }
 
+        /// <inheritdoc />
         public int Write(byte[] buffer, int count, out int bytesWritten)
         {
             bytesWritten = 0;
@@ -143,8 +162,11 @@ namespace SasahasoftTapeTestTool
             return status;
         }
 
+        /// <inheritdoc />
         public int WriteFilemark() { int s = Availability(); return s == Success ? Append(null, -1) : s; }
+        /// <inheritdoc />
         public int Rewind() { int s = Availability(); if (s == Success) position = 0; return s; }
+        /// <inheritdoc />
         public int Seek(long position)
         {
             int s = Availability();
@@ -153,7 +175,8 @@ namespace SasahasoftTapeTestTool
             this.position = position;
             return Success;
         }
-        public int SpaceFilemarks(long marks)
+        /// <inheritdoc />
+        public int SpaceFilemarks(long marks, CancellationToken cancellationToken = default)
         {
             int s = Availability();
             if (s != Success) return s;
@@ -161,11 +184,13 @@ namespace SasahasoftTapeTestTool
             {
                 while (marks > 0)
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     if (position == count) return NoDataDetected;
                     if (GetEntry(position++).Length < 0) marks--;
                 }
                 while (marks < 0)
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     if (position == 0) return BeginningOfMedia;
                     if (GetEntry(--position).Length < 0) marks++;
                 }
@@ -175,8 +200,10 @@ namespace SasahasoftTapeTestTool
             catch (IOException) { faulted = true; return IoDevice; }
             catch (UnauthorizedAccessException) { faulted = true; return IoDevice; }
         }
+        /// <summary>媒体ファイルを閉じる。複数回呼び出しても安全。</summary>
         public void Dispose() { if (!disposed) { disposed = true; stream.Dispose(); } }
 
+        /// <summary>新レコードと更新後の索引・コミットを追記して永続化する。</summary>
         private int Append(byte[]? buffer, int length)
         {
             if (position >= int.MaxValue) return IoDevice;
@@ -217,6 +244,7 @@ namespace SasahasoftTapeTestTool
             catch (OverflowException) { faulted = true; return IoDevice; }
         }
 
+        /// <summary>レコード索引の経路をコピーして更新し、新しいノード位置を返す。</summary>
         private long UpdateNode(long oldOffset, int level, int index, long entryOffset)
         {
             byte[] node = new byte[NodeSize];
@@ -238,6 +266,7 @@ namespace SasahasoftTapeTestTool
             return offset;
         }
 
+        /// <summary>索引を辿り、指定レコードのヘッダーと格納範囲を検証する。</summary>
         private Entry GetEntry(long index)
         {
             if (index < 0 || index >= count) throw new InvalidDataException("Invalid record index.");
@@ -272,6 +301,7 @@ namespace SasahasoftTapeTestTool
             return new Entry(offset, (int)length, usedAfter);
         }
 
+        /// <summary>索引ノードを読み、レベルとチェックサムを検証する。</summary>
         private void ReadNode(long offset, int level, byte[] node)
         {
             CheckRange(offset, NodeSize);
@@ -285,6 +315,7 @@ namespace SasahasoftTapeTestTool
                 throw new InvalidDataException("Corrupt virtual tape index.");
         }
 
+        /// <summary>デバイス名や再解析ポイントを除外し、ローカル媒体ファイルのパスを検証する。</summary>
         private static void ValidatePath(string fullPath)
         {
             // Only ordinary local drive-letter paths are supported. In particular, do not
@@ -318,11 +349,13 @@ namespace SasahasoftTapeTestTool
                 (File.GetAttributes(fullPath) & (FileAttributes.Directory | FileAttributes.ReparsePoint | FileAttributes.Device)) != 0)
                 throw new ArgumentException("A regular file is required.", nameof(fullPath));
         }
+        /// <summary>媒体ファイル内の参照範囲がヘッダー以降に収まるか検証する。</summary>
         private void CheckRange(long offset, long size)
         {
             if (offset < HeaderSize || size < 0 || offset > stream.Length || size > stream.Length - offset)
                 throw new InvalidDataException("Invalid virtual tape offset.");
         }
+        /// <summary>新規媒体の識別子、バージョン、容量を書き込む。</summary>
         private void WriteHeader()
         {
             Span<byte> header = stackalloc byte[HeaderSize];
@@ -333,6 +366,7 @@ namespace SasahasoftTapeTestTool
             BinaryPrimitives.WriteInt64LittleEndian(header.Slice(24), HeaderGuard);
             stream.Write(header);
         }
+        /// <summary>新しい索引状態とチェックサムをコミットレコードに書き込む。</summary>
         private void WriteCommit(long newRoot, long newCount, long newUsed)
         {
             Span<byte> commit = stackalloc byte[CommitSize];
@@ -346,6 +380,7 @@ namespace SasahasoftTapeTestTool
             SHA256.HashData(commit.Slice(0, 48), commit.Slice(48, DigestSize));
             stream.Write(commit);
         }
+        /// <summary>既存媒体のヘッダーと最終コミットを検証し、索引状態を読み込む。</summary>
         private void LoadMedium()
         {
             if (stream.Length < HeaderSize + CommitSize) throw new InvalidDataException("Incomplete virtual tape.");
@@ -377,7 +412,9 @@ namespace SasahasoftTapeTestTool
             if (count != 0 && GetEntry(count - 1).UsedAfter != used)
                 throw new InvalidDataException("Inconsistent virtual tape index.");
         }
+        /// <summary>破棄済みまたは故障状態を Win32 エラーコードに変換する。</summary>
         private int Availability() => disposed ? InvalidHandle : faulted ? IoDevice : Success;
+        /// <summary>媒体が破棄済みまたは故障状態なら例外を送出する。</summary>
         private void ThrowIfUnavailable()
         {
             if (disposed) throw new ObjectDisposedException(nameof(VirtualTapeBackend));

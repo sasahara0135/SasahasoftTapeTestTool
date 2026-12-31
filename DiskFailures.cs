@@ -3,29 +3,14 @@ using System.Security;
 
 namespace SasahasoftTapeTestTool
 {
-    public partial class Form1
+    internal static class DiskFailures
     {
-        private sealed record DiskFailure(DateTime Time, string Operation, string Path, string ExceptionType, string Reason, bool Skipped);
-        private readonly List<DiskFailure> _diskFailures = new();
+        internal sealed record DiskFailure(DateTime Time, string Operation, string Path, string ExceptionType, string Reason, bool Skipped);
 
-        private static bool IsAccessDenied(Exception exception)
+        internal static bool IsAccessDenied(Exception exception)
             => exception is UnauthorizedAccessException or SecurityException;
 
-        private void RecordDiskFailure(string operation, string path, Exception exception, bool skipped)
-        {
-            if (InvokeRequired)
-            {
-                Invoke(new Action(() => RecordDiskFailure(operation, path, exception, skipped)));
-                return;
-            }
-
-            var failure = new DiskFailure(DateTime.Now, operation, path, exception.GetType().FullName ?? exception.GetType().Name, exception.Message, skipped);
-            _diskFailures.Add(failure);
-            if (skipped && _ioStatusSnapshot is not null) _ioStatusSnapshot.HasSkippedFiles = true;
-            textBoxDiskFailures.AppendText($"[{failure.Time:yyyy-MM-dd HH:mm:ss}] {failure.Operation} {(failure.Skipped ? "スキップ" : "失敗")}: {failure.Path}{Environment.NewLine}{failure.ExceptionType}: {failure.Reason}{Environment.NewLine}");
-        }
-
-        private static void CreateArchiveWithAccessSkipping(string sourceDirectory, Stream output, Action<string, Exception, bool> report, CancellationToken token)
+        internal static void CreateArchiveWithAccessSkipping(string sourceDirectory, Stream output, Action<string, Exception, bool> report, CancellationToken token)
         {
             var fullPath = Path.GetFullPath(sourceDirectory);
             var rootName = Path.GetFileName(Path.TrimEndingDirectorySeparator(fullPath));
@@ -155,7 +140,7 @@ namespace SasahasoftTapeTestTool
             public override void SetLength(long value) => throw new NotSupportedException();
         }
 
-        private sealed class ReportedReadStream(Stream inner, string path, Action<string, Exception, bool> report) : Stream
+        internal class ReportedReadStream(Stream inner, string path, Action<string, Exception, bool> report) : Stream
         {
             public override bool CanRead => inner.CanRead;
             public override bool CanSeek => inner.CanSeek;

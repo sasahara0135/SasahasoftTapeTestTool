@@ -5,6 +5,8 @@ using System.Formats.Tar;
 using System.IO.Compression;
 using System.Text;
 using System.Runtime.InteropServices;
+using static SasahasoftTapeTestTool.ArchiveMetadata;
+using static SasahasoftTapeTestTool.DiskFailures;
 
 namespace SasahasoftTapeTestTool
 {
@@ -51,15 +53,6 @@ namespace SasahasoftTapeTestTool
         private const uint TapeInitiatorPartitions = 2;
         /// <summary>CreateTapePartition 用方式: パーティーション数指定 (TAPE_SELECT_PARTITIONS)。パーティーション解除(1分割化)に使用。</summary>
         private const uint TapeSelectPartitions = 1;
-        /// <summary>GetTapeParameters 用操作: 媒体情報の取得 (GET_TAPE_MEDIA_INFORMATION)。</summary>
-        private const uint GetTapeMediaInformation = 0;
-        /// <summary>GetTapeParameters 用操作: ドライブ情報の取得 (GET_TAPE_DRIVE_INFORMATION)。</summary>
-        private const uint GetTapeDriveInformation = 1;
-        /// <summary>SetTapeParameters 用操作: ドライブ情報の設定 (SET_TAPE_DRIVE_INFORMATION)。</summary>
-        private const uint SetTapeDriveInformation = 1;
-        /// <summary>DeviceIoControl 用制御コード: IOCTL_SCSI_PASS_THROUGH。</summary>
-        private const uint IoctlScsiPassThrough = 0x0004D004;
-
         /// <summary>SCSI コマンド: MODE SELECT(6) のオペレーションコード。</summary>
         private const byte ScsiOpModeSelect6 = 0x15;
         /// <summary>SCSI モードページ: Medium Partition ページ (0x11)。</summary>
@@ -72,14 +65,12 @@ namespace SasahasoftTapeTestTool
         private const int ModeSelectParameterLength = 12;
         /// <summary>NULL パディング用バイト数。現在は未使用。</summary>
         private const int NullPaddingBytes = 1024;
-        /// <summary>入出力進捗をログへ通知する間隔(64MiB ごと)。</summary>
-        private const long IoProgressReportIntervalBytes = 64L * 1024L * 1024L;
         /// <summary>アーカイブ先頭に付与する独自マジックヘッダのバイト数。</summary>
         private const int ArchiveMagicHeaderLength = 16;
 
 
         /// <summary>Win32 エラー: FileMark を検出した (ERROR_FILEMARK_DETECTED)。読み込み終了判定に使用。</summary>
-        private const int ErrorFilemarkDetected = 1101;
+        internal const int ErrorFilemarkDetected = 1101;
         /// <summary>Win32 エラー: テープ先頭(BOM)に到達した (ERROR_BEGINNING_OF_MEDIA)。現在 Index 算出の終了判定に使用。</summary>
         private const int ErrorBeginningOfMedia = 1102;
         /// <summary>Win32 エラー: データ終端を検出した (ERROR_NO_DATA_DETECTED)。読み込み終了判定に使用。</summary>
@@ -105,6 +96,12 @@ namespace SasahasoftTapeTestTool
         private readonly System.Windows.Forms.Timer _ioElapsedTimer = new() { Interval = 250 };
         /// <summary>実行中I/O操作の経過時間計測用ストップウォッチ。</summary>
         private readonly Stopwatch _ioElapsedStopwatch = new();
+        private IoStatus.IoStatusSnapshot? _ioStatusSnapshot;
+        private readonly List<DiskFailures.DiskFailure> _diskFailures = new();
+        private VirtualTapeController _virtualTapeController = null!;
+        private bool _useVirtualTape => _virtualTapeController.UseVirtualTape;
+        private IVirtualTape? _virtualTape => _virtualTapeController.Tape;
+        private uint _partitionSizeMb = 1024;
 
         /// <summary>
         /// アーカイブ先頭マジックヘッダの識別文字列 "SSTARCHIVEFMT01"(15バイト)。
@@ -165,11 +162,57 @@ namespace SasahasoftTapeTestTool
             }
         }
 
+        private void InitializeVirtualTapeUi()
+        {
+            _virtualTapeController = new VirtualTapeController(
+                this, comboBoxTapeMode, buttonSelectVirtualTape, numericDriveIndex,
+                labelTapePosition, labelTapeBlockSize, labelPartitionStatus,
+                () => _activeTapeOperationName is null, AppendLog, SetLoadedTapeInfoUnknown,
+                exception => MessageBox.Show(this, exception.Message, "模擬媒体", MessageBoxButtons.OK, MessageBoxIcon.Error));
+            comboBoxTapeMode.SelectedIndex = 0;
+            _virtualTapeController.UpdateUi();
+        }
+
+        private void TapeModeChanged(object? sender, EventArgs e)
+        {
+            _virtualTapeController.ModeChanged();
+            labelTapePosition.Text = "現在テープ位置: 未取得 (ドライブ変更)";
+            labelTapeBlockSize.Text = "現在ブロックサイズ: 未取得 (ドライブ変更)";
+            labelPartitionStatus.Text = "パーティション: 未取得 (ドライブ変更)";
+            buttonEnableDriveCompression.Text = "ドライブ圧縮: 状態未確認";
+            SetLoadedTapeInfoUnknown("ドライブ変更。指定Indexを確認してください");
+            AppendLog($"[{DateTime.Now:HH:mm:ss}] 操作対象: {(_useVirtualTape ? "模擬ドライブ" : "物理ドライブ")}");
+        }
+
+        private void SetVirtualTapeUiEnabled(bool enabled) => _virtualTapeController.SetUiEnabled(enabled);
+        private void CloseVirtualTapeUi() => _virtualTapeController.Dispose();
+        private void SelectVirtualTape(object? sender, EventArgs e) => _virtualTapeController.SelectTape(exchange: false);
+        private bool SelectVirtualTapeCore(bool exchange) => _virtualTapeController.SelectTape(exchange);
+
         /// <summary>フォーム終了時に模擬テープを閉じる。</summary>
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
             CloseVirtualTapeUi();
             base.OnFormClosed(e);
+        }
+
+        private static ITapeDevice OpenTapeDevice(bool useVirtualTape, IVirtualTape? virtualTape, uint driveIndex, bool writeAccess)
+        {
+            if (useVirtualTape)
+            {
+                return new VirtualTapeDevice(virtualTape
+                    ?? throw new IOException("模擬テープが選択されていません。模擬テープを作成するか開いてから操作してください。"));
+            }
+
+            return new PhysicalTapeDevice(OpenTapeHandle(driveIndex, writeAccess));
+        }
+
+        private static void EnsurePhysicalTape(ITapeDevice device, string operationName)
+        {
+            if (device.IsVirtual)
+            {
+                throw new NotSupportedException($"模擬テープは{operationName}に対応していません。");
+            }
         }
 
         /// <summary>テープデバイスのハンドルを開く (kernel32 CreateFileW)。</summary>
@@ -182,102 +225,6 @@ namespace SasahasoftTapeTestTool
             uint dwCreationDisposition,
             uint dwFlagsAndAttributes,
             nint hTemplateFile);
-
-        /// <summary>テープ位置を設定する (kernel32 SetTapePosition)。</summary>
-        /// <returns>成功時 0、失敗時は Win32 エラーコード。</returns>
-        [DllImport("kernel32.dll", SetLastError = true)]
-        private static extern uint SetTapePosition(
-            SafeFileHandle hDevice,
-            uint dwPositionMethod,
-            uint dwPartition,
-            uint dwOffsetLow,
-            uint dwOffsetHigh,
-            bool bImmediate);
-
-        /// <summary>FileMark などのテープマークを書き込む (kernel32 WriteTapemark)。</summary>
-        /// <returns>成功時 0、失敗時は Win32 エラーコード。</returns>
-        [DllImport("kernel32.dll", SetLastError = true)]
-        private static extern uint WriteTapemark(
-            SafeFileHandle hDevice,
-            uint dwTapemarkType,
-            uint dwTapemarkCount,
-            bool bImmediate);
-
-        /// <summary>テープを消去する (kernel32 EraseTape)。</summary>
-        /// <returns>成功時 0、失敗時は Win32 エラーコード。</returns>
-        [DllImport("kernel32.dll", SetLastError = true)]
-        private static extern uint EraseTape(
-            SafeFileHandle hDevice,
-            uint dwEraseType,
-            bool bImmediate);
-
-        /// <summary>テープドライブの状態を取得する (kernel32 GetTapeStatus)。</summary>
-        /// <returns>正常時 0、異常時は Win32 エラーコード。</returns>
-        [DllImport("kernel32.dll", SetLastError = true)]
-        private static extern uint GetTapeStatus(SafeFileHandle hDevice);
-
-        /// <summary>テープのロードやアンロードを行う (kernel32 PrepareTape)。</summary>
-        /// <returns>成功時 0、失敗時は Win32 エラーコード。</returns>
-        [DllImport("kernel32.dll", SetLastError = true)]
-        private static extern uint PrepareTape(SafeFileHandle hDevice, uint dwOperation, bool bImmediate);
-
-        /// <summary>テープのパーティーションを再構成する (kernel32 CreateTapePartition)。</summary>
-        /// <returns>成功時 0、失敗時は Win32 エラーコード。</returns>
-        [DllImport("kernel32.dll", SetLastError = true)]
-        private static extern uint CreateTapePartition(
-            SafeFileHandle hDevice,
-            uint dwPartitionMethod,
-            uint dwCount,
-            uint dwSize);
-
-        /// <summary>ドライブ情報を取得する (kernel32 GetTapeParameters / GET_TAPE_DRIVE_INFORMATION 用オーバーロード)。</summary>
-        /// <returns>成功時 0、失敗時は Win32 エラーコード。</returns>
-        [DllImport("kernel32.dll", SetLastError = true)]
-        private static extern uint GetTapeParameters(
-            SafeFileHandle hDevice,
-            uint dwOperation,
-            ref uint lpdwSize,
-            ref TapeGetDriveParameters lpTapeInformation);
-
-        /// <summary>媒体情報を取得する (kernel32 GetTapeParameters / GET_TAPE_MEDIA_INFORMATION 用オーバーロード)。</summary>
-        /// <returns>成功時 0、失敗時は Win32 エラーコード。</returns>
-        [DllImport("kernel32.dll", SetLastError = true)]
-        private static extern uint GetTapeParameters(
-            SafeFileHandle hDevice,
-            uint dwOperation,
-            ref uint lpdwSize,
-            ref TapeGetMediaParameters lpTapeInformation);
-
-        /// <summary>ドライブ設定を変更する (kernel32 SetTapeParameters / SET_TAPE_DRIVE_INFORMATION)。</summary>
-        /// <returns>成功時 0、失敗時は Win32 エラーコード。</returns>
-        [DllImport("kernel32.dll", SetLastError = true)]
-        private static extern uint SetTapeParameters(
-            SafeFileHandle hDevice,
-            uint dwOperation,
-            ref TapeSetDriveParameters lpTapeInformation);
-
-        /// <summary>現在のテープ位置を取得する (kernel32 GetTapePosition)。</summary>
-        /// <returns>成功時 0、失敗時は Win32 エラーコード。</returns>
-        [DllImport("kernel32.dll", SetLastError = true)]
-        private static extern uint GetTapePosition(
-            SafeFileHandle hDevice,
-            uint dwPositionType,
-            out uint lpdwPartition,
-            out uint lpdwOffsetLow,
-            out uint lpdwOffsetHigh);
-
-        /// <summary>SCSI パススルー要求をデバイスへ送信する (kernel32 DeviceIoControl)。</summary>
-        /// <returns>成功時 true。</returns>
-        [DllImport("kernel32.dll", SetLastError = true)]
-        private static extern bool DeviceIoControl(
-            SafeFileHandle hDevice,
-            uint dwIoControlCode,
-            ref ScsiPassThroughWithBuffers lpInBuffer,
-            uint nInBufferSize,
-            ref ScsiPassThroughWithBuffers lpOutBuffer,
-            uint nOutBufferSize,
-            out uint lpBytesReturned,
-            nint lpOverlapped);
 
         /// <summary>GetTapeParameters で取得するドライブ情報 (TAPE_GET_DRIVE_PARAMETERS)。</summary>
         [StructLayout(LayoutKind.Sequential)]
@@ -628,24 +575,6 @@ namespace SasahasoftTapeTestTool
             }
         }
 
-        /// <summary>デバイスからデータを読み込む (kernel32 ReadFile)。テープでは FileMark 到達時に失敗として返る。</summary>
-        [DllImport("kernel32.dll", SetLastError = true)]
-        private static extern bool ReadFile(
-            SafeFileHandle hFile,
-            byte[] lpBuffer,
-            uint nNumberOfBytesToRead,
-            out uint lpNumberOfBytesRead,
-            nint lpOverlapped);
-
-        /// <summary>デバイスへデータを書き込む (kernel32 WriteFile)。</summary>
-        [DllImport("kernel32.dll", SetLastError = true)]
-        private static extern bool WriteFile(
-            SafeFileHandle hFile,
-            byte[] lpBuffer,
-            uint nNumberOfBytesToWrite,
-            out uint lpNumberOfBytesWritten,
-            nint lpOverlapped);
-
         /// <summary>ドライブ番号からテープデバイスパス(\\.\TAPEn)を生成する。</summary>
         /// <param name="driveIndex">テープドライブ番号。</param>
         /// <returns>デバイスパス。</returns>
@@ -692,7 +621,7 @@ namespace SasahasoftTapeTestTool
         /// <param name="status">API の戻り値(Win32 エラーコード)。</param>
         /// <param name="operationName">例外メッセージ先頭に付与する操作説明。</param>
         /// <exception cref="IOException">status が 0 以外の場合。</exception>
-        private static void EnsureTapeStatusSuccess(uint status, string operationName)
+        internal static void EnsureTapeStatusSuccess(uint status, string operationName)
         {
             if (status != 0)
             {
@@ -704,7 +633,7 @@ namespace SasahasoftTapeTestTool
         /// <param name="errorCode">Win32 エラーコード。</param>
         /// <param name="operationName">メッセージ先頭に付与する操作説明。</param>
         /// <returns>生成した例外。</returns>
-        private static IOException CreateDetailedWin32Exception(int errorCode, string operationName)
+        internal static IOException CreateDetailedWin32Exception(int errorCode, string operationName)
         {
             var message = new Win32Exception(errorCode).Message;
             return new IOException($"{operationName} Win32Error={errorCode} (0x{errorCode:X8}) {message}");
@@ -715,7 +644,7 @@ namespace SasahasoftTapeTestTool
         /// ドライブが TAPE_REWIND に未対応の場合は、現在パーティションの論理位置 0 への移動で代替する。
         /// </summary>
         /// <param name="handle">テープハンドル。</param>
-        private static void RewindTape(ITapeDevice handle)
+        internal static void RewindTape(ITapeDevice handle)
         {
             var status = handle.SetPosition(TapeRewind, 0, 0, 0);
             if (status == ErrorInvalidFunction)
@@ -737,7 +666,7 @@ namespace SasahasoftTapeTestTool
 
         /// <summary>現在位置に FileMark を1つ書き込む。</summary>
         /// <param name="handle">テープハンドル。</param>
-        private static void WriteSingleFileMark(ITapeDevice handle)
+        internal static void WriteSingleFileMark(ITapeDevice handle)
         {
             var status = handle.WriteMark(TapeFilemarks, 1);
             EnsureTapeStatusSuccess(status, "FileMark書き込みに失敗しました。");
@@ -754,7 +683,35 @@ namespace SasahasoftTapeTestTool
             EnsureTapeStatusSuccess(status, "テープ消去に失敗しました。");
         }
 
-        /// <summary>テープを巻き戻した後、指定サイズと残り領域の2パーティーションを作成する。</summary>
+        private static TapePartitionLogic.Snapshot GetPartitionSnapshot(ITapeDevice handle)
+        {
+            var drive = GetDriveParameters(handle);
+            var media = GetMediaParameters(handle);
+            var position = GetCurrentTapePosition(handle);
+            return TapePartitionLogic.CreateSnapshot(media.PartitionCount, drive.MaximumPartitionCount, media.Capacity,
+                media.Remaining, drive.FeaturesLow, media.WriteProtected, position?.PositionType, position?.Partition ?? 0);
+        }
+
+        private static string FormatPartitionStatus(TapePartitionLogic.Snapshot snapshot) => TapePartitionLogic.FormatStatus(snapshot);
+
+        private static void ValidatePartitionReconfiguration(TapeGetDriveParameters drive, TapeGetMediaParameters media, bool create)
+            => TapePartitionLogic.ValidateReconfiguration(drive.FeaturesLow, drive.MaximumPartitionCount, media.WriteProtected, create);
+
+        private static void VerifyPartitionCount(ITapeDevice handle, uint expected)
+        {
+            TapeGetMediaParameters media;
+            try
+            {
+                media = GetMediaParameters(handle);
+            }
+            catch (Exception ex) when (ex is IOException or Win32Exception)
+            {
+                throw new IOException("パーティション変更命令は成功しましたが、結果を確認できません。媒体の状態を再確認してください。", ex);
+            }
+            TapePartitionLogic.VerifyPartitionCount(media.PartitionCount, expected);
+        }
+
+        /// <summary>テープを巻き戻した後、指定サイズと残り領域の2パーティションを作成する。</summary>
         private static void CreateFixedPartitions(ITapeDevice handle, uint firstPartitionSizeMb)
         {
             EnsurePhysicalTape(handle, "パーティション操作");
@@ -1092,7 +1049,7 @@ namespace SasahasoftTapeTestTool
         /// <summary>装填されている媒体の情報を取得する。</summary>
         /// <param name="handle">テープハンドル。</param>
         /// <returns>媒体情報。</returns>
-        private static TapeGetMediaParameters GetMediaParameters(ITapeDevice handle)
+        internal static TapeGetMediaParameters GetMediaParameters(ITapeDevice handle)
         {
             var parameters = new TapeGetMediaParameters();
             var status = handle.GetParameters(ref parameters);
@@ -1295,6 +1252,105 @@ namespace SasahasoftTapeTestTool
         private void UpdateTapePositionDisplay(string positionText)
         {
             labelTapePosition.Text = positionText;
+        }
+
+        private void SetLoadedTapeInfoUnknown(string reason)
+            => labelLoadedTapeInfo.Text = $"セット中のテープ情報: {reason}";
+
+        private void ShowLoadedTapeInfo(TapeVolumeInfo info, string status)
+        {
+            labelLoadedTapeInfo.Text = $"セット中のテープ情報 ({status}): 巻 {info.Volume} / アーカイブID: {info.ArchiveId}\n保存元: {info.SourcePath ?? "情報なし (旧形式)"}";
+        }
+
+        private void ReportLoadedTapeInfo(TapeVolumeInfo info, string status)
+        {
+            if (IsHandleCreated && !IsDisposed)
+                Invoke(new Action(() => ShowLoadedTapeInfo(info, status)));
+        }
+
+        private static string ReadSourceInfoAtIndex(ITapeDevice handle, uint fileIndex, int bufferSize)
+        {
+            var position = GetCurrentTapePosition(handle)
+                ?? throw new IOException("現在位置を保存できないため、保存元情報を読み取れません。");
+            var positionMethod = position.PositionType == "Logical" ? TapeLogicalBlock : TapeAbsoluteBlock;
+            try
+            {
+                MoveToFileIndexStart(handle, fileIndex);
+                var media = GetMediaParameters(handle);
+                ValidateTapeBufferSize(bufferSize, media.BlockSize);
+                var buffer = new byte[bufferSize];
+                var error = handle.Read(buffer, buffer.Length, out var length);
+                if (error != 0 && error != ErrorFilemarkDetected && error != ErrorNoDataDetected && error != ErrorEndOfMedia)
+                {
+                    throw CreateDetailedWin32Exception(error, "保存元情報の読み込みに失敗しました。バッファサイズも確認してください。");
+                }
+
+                if (length == 0)
+                {
+                    return "情報なし";
+                }
+
+                if (ArchiveMetadata.IsMultiVolumeHeader(buffer.AsSpan(0, length)))
+                {
+                    return ArchiveMetadata.ReadVolumeSourcePath(buffer.AsSpan(0, length)) ?? "情報なし (旧形式)";
+                }
+
+                using var stream = new MemoryStream(buffer, 0, length, writable: false);
+                return ArchiveMetadata.TryReadSourceMetadataHeader(stream, out var sourcePath)
+                    ? sourcePath!
+                    : "情報なし (旧形式または単一ファイル)";
+            }
+            finally
+            {
+                var status = SetTapePositionStatus(handle, positionMethod, position.Partition, (uint)position.Block, (uint)(position.Block >> 32));
+                EnsureTapeStatusSuccess(status, "保存元情報の確認後にテープ位置を復元できませんでした。テープ位置を確認してください。");
+            }
+        }
+
+        private static TapeVolumeInfo? ReadTapeVolumeInfoAtIndex(ITapeDevice handle, uint fileIndex, int bufferSize)
+        {
+            var position = GetCurrentTapePosition(handle)
+                ?? throw new IOException("現在位置を保存できないため、テープ情報を確認できません。");
+            var method = position.PositionType == "Logical" ? TapeLogicalBlock : TapeAbsoluteBlock;
+            try
+            {
+                MoveToFileIndexStart(handle, fileIndex);
+                var media = GetMediaParameters(handle);
+                ValidateTapeBufferSize(bufferSize, media.BlockSize);
+                var buffer = new byte[bufferSize];
+                var error = handle.Read(buffer, buffer.Length, out var length);
+                if (error != 0 && error != ErrorFilemarkDetected && error != ErrorNoDataDetected && error != ErrorEndOfMedia)
+                    throw CreateDetailedWin32Exception(error, "テープ情報の読み込みに失敗しました。バッファサイズも確認してください。");
+                if (length == 0 || !ArchiveMetadata.IsMultiVolumeHeader(buffer.AsSpan(0, length)))
+                    return null;
+                return TapeVolumeInformation.Parse(buffer.AsSpan(0, length));
+            }
+            finally
+            {
+                var status = SetTapePositionStatus(handle, method, position.Partition, (uint)position.Block, (uint)(position.Block >> 32));
+                EnsureTapeStatusSuccess(status, "テープ情報の確認後に位置を復元できませんでした。テープ位置を確認してください。");
+            }
+        }
+
+        private async void RefreshLoadedTapeInfo(object? sender, EventArgs e)
+        {
+            var index = (uint)numericFileIndex.Value;
+            var bufferSize = (int)numericBufferSizeKiB.Value * 1024;
+            SetLoadedTapeInfoUnknown($"Index {index} を確認中...");
+            TapeVolumeInfo? info = null;
+            var succeeded = false;
+            await ExecuteTapeOperationAsync("テープ情報の確認", false, handle =>
+            {
+                info = ReadTapeVolumeInfoAtIndex(handle, index, bufferSize);
+                succeeded = true;
+                return $"Index {index} のテープ情報を確認しました。";
+            });
+            if (succeeded)
+            {
+                if (info is null) SetLoadedTapeInfoUnknown($"Index {index}: 複数巻tarのヘッダーなし");
+                else ShowLoadedTapeInfo(info, $"Index {index}、ヘッダー確認済み");
+            }
+            else SetLoadedTapeInfoUnknown("取得失敗。ログとテープ位置を確認してください");
         }
 
         /// <summary>キャンセル不可のテープ操作を実行する。</summary>
@@ -1515,12 +1571,29 @@ namespace SasahasoftTapeTestTool
             textBoxLog.AppendText(message);
         }
 
+        private void RecordDiskFailure(string operation, string path, Exception exception, bool skipped)
+        {
+            if (InvokeRequired)
+            {
+                Invoke(new Action(() => RecordDiskFailure(operation, path, exception, skipped)));
+                return;
+            }
+
+            var failure = new DiskFailures.DiskFailure(DateTime.Now, operation, path, exception.GetType().FullName ?? exception.GetType().Name, exception.Message, skipped);
+            _diskFailures.Add(failure);
+            if (skipped && _ioStatusSnapshot is not null) _ioStatusSnapshot.HasSkippedFiles = true;
+            textBoxDiskFailures.AppendText($"[{failure.Time:yyyy-MM-dd HH:mm:ss}] {failure.Operation} {(failure.Skipped ? "スキップ" : "失敗")}: {failure.Path}{Environment.NewLine}{failure.ExceptionType}: {failure.Reason}{Environment.NewLine}");
+        }
+
         /// <summary>ユーザー操作の指示内容を時刻付きでログへ追記する。</summary>
         /// <param name="instruction">指示内容。</param>
         private void AppendInstructionLog(string instruction)
         {
             AppendLog($"[{DateTime.Now:HH:mm:ss}] 指示: {instruction}");
         }
+
+        private void UpdateIoStatus(bool force = false, string? outcome = null)
+            => IoStatus.Update(_ioStatusSnapshot, _ioElapsedStopwatch.Elapsed, statusLabelIo, progressBarIo, labelIoProgress, AppendLog, force, outcome);
 
         /// <summary>I/O経過時間をストップウォッチ形式で表示する。</summary>
         private void UpdateIoElapsedLabel()
@@ -1544,7 +1617,7 @@ namespace SasahasoftTapeTestTool
         {
             ++_ioProgressGeneration;
             var hasKnownTotal = totalBytes.HasValue && totalBytes.Value >= 0;
-            var snapshot = new IoStatusSnapshot(label, hasKnownTotal ? totalBytes : null);
+            var snapshot = new IoStatus.IoStatusSnapshot(label, hasKnownTotal ? totalBytes : null);
             _ioStatusSnapshot = snapshot;
             statusLabelIo.Text = $"{label}: 開始 | 転送量: 0 バイト | 現在速度: 0.000 MiB/s";
             progressBarIo.Visible = true;
@@ -1788,6 +1861,82 @@ namespace SasahasoftTapeTestTool
                 });
         }
 
+        private async void buttonPartitionTools_Click(object? sender, EventArgs e)
+        {
+            using var dialog = new PartitionToolsForm { PartitionSizeMb = _partitionSizeMb };
+            var result = dialog.ShowDialog(this);
+            _partitionSizeMb = dialog.PartitionSizeMb;
+            var driveIndex = (uint)numericDriveIndex.Value;
+            if (result == DialogResult.Retry)
+            {
+                AppendInstructionLog($"ドライブ {driveIndex} のパーティション情報を取得");
+                await ExecuteTapeOperationAsync("パーティション情報取得", false, handle => FormatPartitionStatus(GetPartitionSnapshot(handle)));
+            }
+            else if (result == DialogResult.OK)
+            {
+                var target = dialog.PartitionNumber;
+                AppendInstructionLog($"ドライブ {driveIndex} のパーティション {target} 先頭へ移動");
+                await ExecuteTapeOperationAsync("パーティション先頭へ移動", false, handle =>
+                {
+                    EnsurePhysicalTape(handle, "パーティション操作");
+                    var media = GetMediaParameters(handle);
+                    if (media.PartitionCount == 0 || target > media.PartitionCount)
+                    {
+                        throw new IOException($"指定番号が媒体のパーティション数で確認できません。指定={target}, 報告数={media.PartitionCount}");
+                    }
+
+                    EnsureTapeStatusSuccess(SetTapePositionStatus(handle, TapeLogicalBlock, target, 0, 0), "パーティション先頭への移動に失敗しました。");
+                    var status = handle.GetPosition(TapeLogicalPosition, out var actual, out var low, out var high);
+                    EnsureTapeStatusSuccess(status, "移動後のパーティション位置を確認できませんでした。");
+                    if (actual != target || low != 0 || high != 0)
+                    {
+                        throw new IOException($"移動後の位置が要求と一致しません。要求={target}:0, 取得={actual}:{((ulong)high << 32 | low)}");
+                    }
+
+                    return $"パーティション {target} の先頭へ移動しました。FileMark Indexは0から数えます。";
+                });
+            }
+            else if (result == DialogResult.Yes)
+                await CreatePartitionAsync(dialog.PartitionSizeMb);
+            else if (result == DialogResult.No)
+                await RemovePartitionAsync();
+            else if (result == DialogResult.Abort)
+                await ClearPartitionInfoByScsiAsync();
+        }
+
+        private async void buttonTapeSpeedTest_Click(object sender, EventArgs e)
+        {
+            var driveIndex = (uint)numericDriveIndex.Value;
+            var length = TapeSpeedTest.TapeRoundTripTestLength;
+            var confirm = MessageBox.Show(
+                this,
+                $"{(_useVirtualTape ? "模擬テープ" : $"ドライブ {driveIndex} のテープ")}を巻き戻し、先頭から 4 GiB ({length:N0} バイト) を書き込みます。\n\n既存データは上書きされ、途中でキャンセルまたは失敗しても元に戻せません。書き込み後に巻き戻して読み戻し検証します。\n\n空、または上書きしてよいテープであることを確認して続行しますか？",
+                "4 GiB テープ読み書きテストの確認",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning,
+                MessageBoxDefaultButton.Button2);
+
+            if (confirm != DialogResult.Yes)
+            {
+                AppendLog($"[{DateTime.Now:HH:mm:ss}] 4 GiB テープ読み書きテストは開始されませんでした。");
+                return;
+            }
+
+            var bufferSize = (int)numericBufferSizeKiB.Value * 1024;
+            StartIoElapsedTimer();
+            var progress = CreateIoProgressReporter("4 GiB テープ検証", length * 2);
+            var status = CreateIoStatusReporter("4 GiB テープ検証");
+            AppendLog($"[{DateTime.Now:HH:mm:ss}] テープ検証開始: ドライブ {driveIndex}, 書き込み量 {length:N0} バイト");
+
+            await ExecuteTapeOperationAsync(
+                "4 GiB テープ書き込み・読み込み検証",
+                true,
+                (handle, cancellationToken) => TapeSpeedTest.RunTapeRoundTripTest(handle, bufferSize, progress, status,
+                    device => GetMediaParameters(device).BlockSize, ValidateTapeBufferSize, RewindTape, WriteSingleFileMark,
+                    EnsureTapeStatusSuccess, CreateDetailedWin32Exception, cancellationToken),
+                allowCancellation: true);
+        }
+
         /// <summary>「テープ全体を消去」押下時、選択した消去方式で確認後にテープ全体を消去する。</summary>
         private async void buttonEraseTape_Click(object sender, EventArgs e)
         {
@@ -2020,6 +2169,27 @@ namespace SasahasoftTapeTestTool
                 });
         }
 
+        private TapeWriteStatistics WriteMultiVolumeTarArchiveStreaming(ITapeDevice handle, string sourceDirectoryPath,
+            int bufferSize, Action<long>? progressCallback, Func<int, bool> requestNextTape,
+            CancellationToken cancellationToken, Action<string, Exception, bool> reportDiskFailure)
+        {
+            var writer = new MultiVolumeStreamingWriter(device => GetMediaParameters(device).BlockSize,
+                ValidateTapeBufferSize, RewindTape, WriteSingleFileMark, CreateDetailedWin32Exception);
+            var result = writer.WriteMultiVolumeTarArchiveStreaming(handle, sourceDirectoryPath, bufferSize, progressCallback,
+                requestNextTape, cancellationToken, reportDiskFailure, ReportLoadedTapeInfo);
+            return new TapeWriteStatistics(result.WriteCallCount, result.MinimumWriteSize, result.MaximumWriteSize, result.TotalBytesWritten);
+        }
+
+        private (long BytesRead, string Format) RestoreArchiveFromTape(ITapeDevice handle, string destinationDirectoryPath,
+            int bufferSize, Action<long>? progressCallback, Func<int, bool> requestNextTape,
+            Action<bool> reportMediaExchangeSupport, Action<string, Exception, bool> reportExtractionFailure,
+            Action<string, Exception, bool> reportTemporaryWriteFailure, Action<string, Exception, bool> reportTemporaryReadFailure,
+            CancellationToken cancellationToken)
+            => MultiVolumeArchiveReader.RestoreArchiveFromTape(handle, destinationDirectoryPath, bufferSize, progressCallback,
+                requestNextTape, reportMediaExchangeSupport, reportExtractionFailure, reportTemporaryWriteFailure,
+                reportTemporaryReadFailure, ReportLoadedTapeInfo, device => GetMediaParameters(device).BlockSize,
+                ValidateTapeBufferSize, RewindTape, ExtractArchiveToDirectory, DeleteTemporaryFileIfExists, cancellationToken);
+
         /// <summary>
         /// 「フォルダをアーカイブ化して現在位置へ保存」押下時、選択したフォルダを選択中の形式でアーカイブ化し、
         /// 現在位置へストリーミング書き込みする。中断時の復旧位置には画面のファイル Index を使用する。キャンセル可能。
@@ -2072,7 +2242,8 @@ namespace SasahasoftTapeTestTool
                             sourceDirectoryPath,
                             bufferSize,
                             ioProgress,
-                            volume => RequestNextTape(volume, "tar保存"),
+                            volume => TapeMediaExchange.RequestNextTape(this, _useVirtualTape, SetLoadedTapeInfoUnknown,
+                                () => SelectVirtualTapeCore(exchange: true), volume, "tar保存"),
                             cancellationToken,
                             ReportFailure)
                         : WriteDirectoryArchiveToTapeStreaming(handle, sourceDirectoryPath, selectedArchiveFormat, currentFileIndex, bufferSize, ioProgress, cancellationToken, ReportFailure);
@@ -2133,7 +2304,8 @@ namespace SasahasoftTapeTestTool
                         destinationDirectoryPath,
                         bufferSize,
                         ioProgress,
-                        volume => RequestNextTape(volume, "アーカイブ復元"),
+                        volume => TapeMediaExchange.RequestNextTape(this, _useVirtualTape, SetLoadedTapeInfoUnknown,
+                            () => SelectVirtualTapeCore(exchange: true), volume, "アーカイブ復元"),
                         supported => Invoke(new Action(() => labelMediaExchange.Text = $"メディア交換: {(supported ? "対応" : "非対応")}")),
                         ReportExtractionFailure,
                         (path, ex, skipped) => RecordDiskFailure("一時ファイル書き込み", path, ex, skipped),
@@ -2187,11 +2359,11 @@ namespace SasahasoftTapeTestTool
                 if (detectedFormat == ArchiveFormat.TarGz)
                 {
                     using var gzipStream = new GZipStream(inputStream, CompressionMode.Decompress);
-                    ExtractArchiveEntries(gzipStream, destinationDirectoryPath, reportFailure, cancellationToken);
+                    ArchiveExtraction.ExtractArchiveEntries(gzipStream, destinationDirectoryPath, reportFailure, cancellationToken);
                     return "tar.gz";
                 }
 
-                ExtractArchiveEntries(inputStream, destinationDirectoryPath, reportFailure, cancellationToken);
+                ArchiveExtraction.ExtractArchiveEntries(inputStream, destinationDirectoryPath, reportFailure, cancellationToken);
                 return "tar";
             }
         }
@@ -2277,7 +2449,7 @@ namespace SasahasoftTapeTestTool
         }
 
         /// <summary>固定ブロック媒体の入出力サイズがブロック境界に合っていることを確認する。</summary>
-        private static void ValidateTapeBufferSize(int bufferSize, uint blockSize)
+        internal static void ValidateTapeBufferSize(int bufferSize, uint blockSize)
         {
             if (blockSize > 1 && (bufferSize < blockSize || bufferSize % blockSize != 0))
             {

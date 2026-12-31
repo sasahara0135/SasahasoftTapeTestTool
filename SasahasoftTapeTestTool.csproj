@@ -13,10 +13,4 @@
     <None Include=".github\copilot-instructions.md" />
   </ItemGroup>
 
-  <ItemGroup>
-    <EmbeddedResource Update="Form1.ArchiveExtraction.resx;Form1.ArchiveMetadata.resx;Form1.DiskFailures.resx;Form1.IoStatus.resx;Form1.MultiVolume.resx;Form1.MultiVolumeReadStream.resx;Form1.MultiVolumeStreaming.resx;Form1.Partitions.resx;Form1.TapeDevice.resx;Form1.TapeInfoUi.resx;Form1.TapeSpeedTest.resx;Form1.VirtualUi.resx">
-      <ManifestResourceName>$(RootNamespace).%(Filename)</ManifestResourceName>
-    </EmbeddedResource>
-  </ItemGroup>
-
 </Project>

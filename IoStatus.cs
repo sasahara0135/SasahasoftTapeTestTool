@@ -2,9 +2,11 @@ using System.Threading;
 
 namespace SasahasoftTapeTestTool
 {
-    public partial class Form1
+    internal static class IoStatus
     {
-        private sealed class IoStatusSnapshot(string operation, long? totalBytes)
+        private const long IoProgressReportIntervalBytes = 64L * 1024L * 1024L;
+
+        internal sealed class IoStatusSnapshot(string operation, long? totalBytes)
         {
             public readonly string Operation = operation;
             public readonly long? TotalBytes = totalBytes;
@@ -16,14 +18,11 @@ namespace SasahasoftTapeTestTool
             public bool HasSkippedFiles;
         }
 
-        private IoStatusSnapshot? _ioStatusSnapshot;
-
-        private void UpdateIoStatus(bool force = false, string? outcome = null)
+        internal static void Update(IoStatusSnapshot? snapshot, TimeSpan elapsed, ToolStripStatusLabel statusLabelIo,
+            ProgressBar progressBarIo, Label labelIoProgress, Action<string> appendLog, bool force = false, string? outcome = null)
         {
-            var snapshot = _ioStatusSnapshot;
             if (snapshot is null) return;
 
-            var elapsed = _ioElapsedStopwatch.Elapsed;
             var interval = elapsed - snapshot.SampleTime;
             if (!force && interval < TimeSpan.FromSeconds(1)) return;
 
@@ -50,7 +49,7 @@ namespace SasahasoftTapeTestTool
 
             if (bytes >= snapshot.NextLogBytes || (force && bytes != snapshot.LastLoggedBytes))
             {
-                AppendLog($"[{DateTime.Now:HH:mm:ss}] 入出力状況({snapshot.Operation}): {bytes:N0} バイト, 現在速度={speed:F3} MiB/s");
+                appendLog($"[{DateTime.Now:HH:mm:ss}] 入出力状況({snapshot.Operation}): {bytes:N0} バイト, 現在速度={speed:F3} MiB/s");
                 snapshot.LastLoggedBytes = bytes;
                 snapshot.NextLogBytes = (bytes / IoProgressReportIntervalBytes + 1) * IoProgressReportIntervalBytes;
             }

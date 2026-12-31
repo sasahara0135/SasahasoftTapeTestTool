@@ -1,24 +1,50 @@
 using System.Security.Cryptography;
 using System.Formats.Tar;
+using static SasahasoftTapeTestTool.MultiVolumeFormat;
+using static SasahasoftTapeTestTool.ArchiveMetadata;
+using static SasahasoftTapeTestTool.DiskFailures;
 
 namespace SasahasoftTapeTestTool
 {
-    public partial class Form1
+    internal sealed class MultiVolumeStreamingWriter
     {
+        private const int ErrorEndOfMedia = 1100;
+        private readonly Func<ITapeDevice, uint> _getMediaBlockSize;
+        private readonly Action<int, uint> _validateTapeBufferSize;
+        private readonly Action<ITapeDevice> _rewindTape;
+        private readonly Action<ITapeDevice> _writeSingleFileMark;
+        private readonly Func<int, string, IOException> _createDetailedWin32Exception;
+
+        internal MultiVolumeStreamingWriter(
+            Func<ITapeDevice, uint> getMediaBlockSize,
+            Action<int, uint> validateTapeBufferSize,
+            Action<ITapeDevice> rewindTape,
+            Action<ITapeDevice> writeSingleFileMark,
+            Func<int, string, IOException> createDetailedWin32Exception)
+        {
+            _getMediaBlockSize = getMediaBlockSize;
+            _validateTapeBufferSize = validateTapeBufferSize;
+            _rewindTape = rewindTape;
+            _writeSingleFileMark = writeSingleFileMark;
+            _createDetailedWin32Exception = createDetailedWin32Exception;
+        }
+
         /// <summary>tar生成結果を一時ファイルにせず複数巻へ書き込み、終端レコードとFileMarkで完了を示す。</summary>
-        private TapeWriteStatistics WriteMultiVolumeTarArchiveStreaming(
+        internal (long WriteCallCount, int MinimumWriteSize, int MaximumWriteSize, long TotalBytesWritten) WriteMultiVolumeTarArchiveStreaming(
             ITapeDevice handle,
             string sourceDirectoryPath,
             int bufferSize,
             Action<long>? progressCallback,
             Func<int, bool> requestNextTape,
             CancellationToken cancellationToken,
-            Action<string, Exception, bool> reportDiskFailure)
+            Action<string, Exception, bool> reportDiskFailure,
+            Action<TapeVolumeInfo, string> reportLoadedTapeInfo)
         {
-            var media = GetMediaParameters(handle);
-            ValidateTapeBufferSize(bufferSize, media.BlockSize);
-            var blockSize = media.BlockSize > 1 ? checked((int)media.BlockSize) : 1;
+            var mediaBlockSize = _getMediaBlockSize(handle);
+            _validateTapeBufferSize(bufferSize, mediaBlockSize);
+            var blockSize = mediaBlockSize > 1 ? checked((int)mediaBlockSize) : 1;
             using var tapeStream = new MultiVolumeTarWriteStream(
+                this,
                 handle,
                 bufferSize,
                 blockSize,
@@ -27,18 +53,19 @@ namespace SasahasoftTapeTestTool
                 requestNextTape,
                 progressCallback,
                 cancellationToken);
-            tapeStream.VolumeWritten = info => ReportLoadedTapeInfo(info, "書き込み済み");
-            ReportLoadedTapeInfo(tapeStream.CurrentVolumeInfo, "書き込み済み");
+            tapeStream.VolumeWritten = info => reportLoadedTapeInfo(info, "書き込み済み");
+            reportLoadedTapeInfo(tapeStream.CurrentVolumeInfo, "書き込み済み");
 
             CreateArchiveWithAccessSkipping(sourceDirectoryPath, tapeStream, reportDiskFailure, cancellationToken);
             tapeStream.Complete();
-            WriteSingleFileMark(handle);
+            _writeSingleFileMark(handle);
             return tapeStream.GetWriteStatistics();
         }
 
         /// <summary>tarデータを一定サイズのチェックサム付き物理レコードとしてテープへ送る。</summary>
         private sealed class MultiVolumeTarWriteStream : Stream
         {
+            private readonly MultiVolumeStreamingWriter _owner;
             private readonly ITapeDevice _handle;
             private readonly int _blockSize;
             private readonly int _bufferSize;
@@ -59,6 +86,7 @@ namespace SasahasoftTapeTestTool
             private bool _completed;
 
             public MultiVolumeTarWriteStream(
+                MultiVolumeStreamingWriter owner,
                 ITapeDevice handle,
                 int bufferSize,
                 int blockSize,
@@ -68,6 +96,7 @@ namespace SasahasoftTapeTestTool
                 Action<long>? progressCallback,
                 CancellationToken cancellationToken)
             {
+                _owner = owner;
                 _handle = handle;
                 _blockSize = blockSize;
                 _bufferSize = bufferSize;
@@ -97,7 +126,7 @@ namespace SasahasoftTapeTestTool
             }
 
             public Action<TapeVolumeInfo>? VolumeWritten { get; set; }
-            public TapeVolumeInfo CurrentVolumeInfo => new(_archiveId, _volume, MetadataEncoding.GetString(_sourcePathBytes));
+            public TapeVolumeInfo CurrentVolumeInfo => new(_archiveId, _volume, DecodeSourcePath(_sourcePathBytes));
             public override bool CanRead => false;
             public override bool CanSeek => false;
             public override bool CanWrite => !_completed;
@@ -157,8 +186,8 @@ namespace SasahasoftTapeTestTool
                 _progressCallback?.Invoke(_payloadBytes);
             }
 
-            public TapeWriteStatistics GetWriteStatistics()
-                => new(_writeCalls, _writeCalls == 0 ? 0 : _minimumWriteSize, _maximumWriteSize, _totalTapeBytes);
+            public (long WriteCallCount, int MinimumWriteSize, int MaximumWriteSize, long TotalBytesWritten) GetWriteStatistics()
+                => (_writeCalls, _writeCalls == 0 ? 0 : _minimumWriteSize, _maximumWriteSize, _totalTapeBytes);
 
             private void FlushPayloadRecord()
             {
@@ -273,7 +302,7 @@ namespace SasahasoftTapeTestTool
                     return false;
                 }
 
-                throw CreateDetailedWin32Exception(error, "複数巻tarレコードの書き込みに失敗しました。");
+                throw _owner._createDetailedWin32Exception(error, "複数巻tarレコードの書き込みに失敗しました。");
             }
 
             private void AdvanceToNextTape()
@@ -285,13 +314,13 @@ namespace SasahasoftTapeTestTool
                     throw new OperationCanceledException(_cancellationToken);
                 }
 
-                RewindTape(_handle);
-                var media = GetMediaParameters(_handle);
-                ValidateTapeBufferSize(_payloadBuffer.Length + MultiVolumeRecordHeaderLength, media.BlockSize);
-                var replacementBlockSize = media.BlockSize > 1 ? checked((int)media.BlockSize) : 1;
+                _owner._rewindTape(_handle);
+                var mediaBlockSize = _owner._getMediaBlockSize(_handle);
+                _owner._validateTapeBufferSize(_payloadBuffer.Length + MultiVolumeRecordHeaderLength, mediaBlockSize);
+                var replacementBlockSize = mediaBlockSize > 1 ? checked((int)mediaBlockSize) : 1;
                 if (replacementBlockSize != _blockSize)
                 {
-                    throw new IOException($"交換後の媒体BlockSize ({media.BlockSize}) が元の媒体 ({_blockSize}) と異なるため、安全のため中止しました。");
+                    throw new IOException($"交換後の媒体BlockSize ({mediaBlockSize}) が元の媒体 ({_blockSize}) と異なるため、安全のため中止しました。");
                 }
 
                 _volume = nextVolume;

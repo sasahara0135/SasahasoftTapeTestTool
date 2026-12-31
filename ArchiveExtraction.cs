@@ -5,7 +5,7 @@ using System.Security;
 
 namespace SasahasoftTapeTestTool
 {
-    public partial class Form1
+    internal static class ArchiveExtraction
     {
         /// <summary>
         /// tarをエントリ単位でストリーミング展開する(既存ファイルは上書き)。
@@ -18,7 +18,7 @@ namespace SasahasoftTapeTestTool
         /// <param name="destinationDirectoryPath">展開先フォルダ。存在しない場合は作成する。</param>
         /// <param name="reportFailure">展開先フルパス、例外、スキップして継続するか(false の場合は直後に例外を送出)を受け取る。</param>
         /// <param name="cancellationToken">キャンセル通知。</param>
-        private static void ExtractArchiveEntries(
+        internal static void ExtractArchiveEntries(
             Stream archiveStream,
             string destinationDirectoryPath,
             Action<string, Exception, bool> reportFailure,

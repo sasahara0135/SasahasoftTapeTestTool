@@ -1,12 +1,18 @@
 using System.ComponentModel;
 using System.Security.Cryptography;
+using static SasahasoftTapeTestTool.MultiVolumeFormat;
+using static SasahasoftTapeTestTool.ArchiveMetadata;
 
 namespace SasahasoftTapeTestTool
 {
-    public partial class Form1
+    internal static class MultiVolumeArchiveReader
     {
+        private const int ErrorFilemarkDetected = 1101;
+        private const int ErrorNoDataDetected = 1104;
+        private const int ErrorEndOfMedia = 1100;
+
         /// <summary>複数巻tarはテープからtar展開へ直接ストリーミングし、旧単巻形式だけ一時ファイルへ退避する。</summary>
-        private (long BytesRead, string Format) RestoreArchiveFromTape(
+        internal static (long BytesRead, string Format) RestoreArchiveFromTape(
             ITapeDevice handle,
             string destinationDirectoryPath,
             int bufferSize,
@@ -16,21 +22,27 @@ namespace SasahasoftTapeTestTool
             Action<string, Exception, bool> reportExtractionFailure,
             Action<string, Exception, bool> reportTemporaryWriteFailure,
             Action<string, Exception, bool> reportTemporaryReadFailure,
+            Action<TapeVolumeInfo, string> reportLoadedTapeInfo,
+            Func<ITapeDevice, uint> getMediaBlockSize,
+            Action<int, uint> validateTapeBufferSize,
+            Action<ITapeDevice> rewindTape,
+            Func<string, string, Action<string, Exception, bool>, Action<string, Exception, bool>, CancellationToken, string> extractArchiveToDirectory,
+            Action<string> deleteTemporaryFileIfExists,
             CancellationToken cancellationToken)
         {
-            var media = GetMediaParameters(handle);
-            ValidateTapeBufferSize(bufferSize, media.BlockSize);
-            var blockSize = media.BlockSize > 1 ? checked((int)media.BlockSize) : 1;
+            var mediaBlockSize = getMediaBlockSize(handle);
+            validateTapeBufferSize(bufferSize, mediaBlockSize);
+            var blockSize = mediaBlockSize > 1 ? checked((int)mediaBlockSize) : 1;
             var firstBuffer = new byte[bufferSize];
             cancellationToken.ThrowIfCancellationRequested();
             var firstError = handle.Read(firstBuffer, firstBuffer.Length, out var firstRead);
 
             if (firstRead >= 28 && IsMultiVolumeHeader(firstBuffer.AsSpan(0, firstRead)))
             {
-                var firstInfo = ParseVolumeInfo(firstBuffer.AsSpan(0, firstRead));
+                var firstInfo = TapeVolumeInformation.Parse(firstBuffer.AsSpan(0, firstRead));
                 var archiveId = firstInfo.ArchiveId;
                 var volume = firstInfo.Volume;
-                ReportLoadedTapeInfo(firstInfo, volume == 1 ? "先頭巻を確認" : "不一致: 先頭巻ではありません");
+                reportLoadedTapeInfo(firstInfo, volume == 1 ? "先頭巻を確認" : "不一致: 先頭巻ではありません");
                 if (volume != 1)
                 {
                     throw new InvalidDataException($"先頭巻の番号が不正です。期待値=1, 読取値={volume}");
@@ -44,9 +56,12 @@ namespace SasahasoftTapeTestTool
                     archiveId,
                     requestNextTape,
                     progressCallback,
+                    getMediaBlockSize,
+                    validateTapeBufferSize,
+                    rewindTape,
                     cancellationToken);
-                archiveStream.VolumeChecked = (info, matches) => ReportLoadedTapeInfo(info, matches ? "復元時に照合済み" : "不一致: 復元中止");
-                ExtractArchiveEntries(archiveStream, destinationDirectoryPath, reportExtractionFailure, cancellationToken);
+                archiveStream.VolumeChecked = (info, matches) => reportLoadedTapeInfo(info, matches ? "復元時に照合済み" : "不一致: 復元中止");
+                ArchiveExtraction.ExtractArchiveEntries(archiveStream, destinationDirectoryPath, reportExtractionFailure, cancellationToken);
                 var drainBuffer = new byte[81920];
                 while (archiveStream.Read(drainBuffer, 0, drainBuffer.Length) > 0)
                 {
@@ -133,11 +148,11 @@ namespace SasahasoftTapeTestTool
                     progressCallback?.Invoke(total);
                 }
 
-                return (total, ExtractArchiveToDirectory(legacyPath, destinationDirectoryPath, reportExtractionFailure, reportTemporaryReadFailure, cancellationToken));
+                return (total, extractArchiveToDirectory(legacyPath, destinationDirectoryPath, reportExtractionFailure, reportTemporaryReadFailure, cancellationToken));
             }
             finally
             {
-                DeleteTemporaryFileIfExists(legacyPath);
+                deleteTemporaryFileIfExists(legacyPath);
             }
         }
 
@@ -150,6 +165,9 @@ namespace SasahasoftTapeTestTool
             private readonly Guid _archiveId;
             private readonly Func<int, bool> _requestNextTape;
             private readonly Action<long>? _progressCallback;
+            private readonly Func<ITapeDevice, uint> _getMediaBlockSize;
+            private readonly Action<int, uint> _validateTapeBufferSize;
+            private readonly Action<ITapeDevice> _rewindTape;
             private readonly CancellationToken _cancellationToken;
             private int _volume = 1;
             private long _expectedSequence;
@@ -164,6 +182,9 @@ namespace SasahasoftTapeTestTool
                 Guid archiveId,
                 Func<int, bool> requestNextTape,
                 Action<long>? progressCallback,
+                Func<ITapeDevice, uint> getMediaBlockSize,
+                Action<int, uint> validateTapeBufferSize,
+                Action<ITapeDevice> rewindTape,
                 CancellationToken cancellationToken)
             {
                 _handle = handle;
@@ -172,6 +193,9 @@ namespace SasahasoftTapeTestTool
                 _archiveId = archiveId;
                 _requestNextTape = requestNextTape;
                 _progressCallback = progressCallback;
+                _getMediaBlockSize = getMediaBlockSize;
+                _validateTapeBufferSize = validateTapeBufferSize;
+                _rewindTape = rewindTape;
                 _cancellationToken = cancellationToken;
             }
 
@@ -314,13 +338,13 @@ namespace SasahasoftTapeTestTool
                     throw new OperationCanceledException(_cancellationToken);
                 }
 
-                RewindTape(_handle);
-                var media = GetMediaParameters(_handle);
-                ValidateTapeBufferSize(_recordBuffer.Length, media.BlockSize);
-                var replacementBlockSize = media.BlockSize > 1 ? checked((int)media.BlockSize) : 1;
+                _rewindTape(_handle);
+                var mediaBlockSize = _getMediaBlockSize(_handle);
+                _validateTapeBufferSize(_recordBuffer.Length, mediaBlockSize);
+                var replacementBlockSize = mediaBlockSize > 1 ? checked((int)mediaBlockSize) : 1;
                 if (replacementBlockSize != _blockSize)
                 {
-                    throw new IOException($"交換後の媒体BlockSize ({media.BlockSize}) が元の媒体 ({_blockSize}) と異なるため、安全のため中止しました。");
+                    throw new IOException($"交換後の媒体BlockSize ({mediaBlockSize}) が元の媒体 ({_blockSize}) と異なるため、安全のため中止しました。");
                 }
 
                 _volume = nextVolume;
@@ -340,7 +364,7 @@ namespace SasahasoftTapeTestTool
                     throw new InvalidDataException("交換後のテープに有効な巻ヘッダーがありません。");
                 }
 
-                var info = ParseVolumeInfo(_recordBuffer.AsSpan(0, read));
+                var info = TapeVolumeInformation.Parse(_recordBuffer.AsSpan(0, read));
                 var matches = info.ArchiveId == _archiveId && info.Volume == _volume;
                 VolumeChecked?.Invoke(info, matches);
                 if (!matches)

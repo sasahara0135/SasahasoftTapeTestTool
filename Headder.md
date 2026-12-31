@@ -110,6 +110,6 @@
 
 ## 実装の参照先
 
-- `Form1.ArchiveMetadata.cs`：保存元情報、巻ヘッダーの生成と読み取り
-- `Form1.MultiVolume.cs`、`Form1.MultiVolumeStreaming.cs`、`Form1.MultiVolumeReadStream.cs`：複数巻のマジック、レコードの書き込み・読み取り
+- `ArchiveMetadata.cs`：保存元情報、巻ヘッダーの生成と読み取り
+- `MultiVolumeFormat.cs`、`MultiVolumeStreamingWriter.cs`、`MultiVolumeArchiveReader.cs`：複数巻のマジック、レコードの書き込み・読み取り
 - `Form1.cs`：形式ヘッダー、単巻アーカイブと単一ファイルの読み書き

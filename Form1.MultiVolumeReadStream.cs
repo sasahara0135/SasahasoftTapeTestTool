@@ -1,7 +1,4 @@
-using Microsoft.Win32.SafeHandles;
 using System.ComponentModel;
-using System.Formats.Tar;
-using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 
 namespace SasahasoftTapeTestTool
@@ -10,12 +7,15 @@ namespace SasahasoftTapeTestTool
     {
         /// <summary>複数巻tarはテープからtar展開へ直接ストリーミングし、旧単巻形式だけ一時ファイルへ退避する。</summary>
         private (long BytesRead, string Format) RestoreArchiveFromTape(
-            SafeFileHandle handle,
+            ITapeDevice handle,
             string destinationDirectoryPath,
             int bufferSize,
             Action<long>? progressCallback,
             Func<int, bool> requestNextTape,
             Action<bool> reportMediaExchangeSupport,
+            Action<string, Exception, bool> reportExtractionFailure,
+            Action<string, Exception, bool> reportTemporaryWriteFailure,
+            Action<string, Exception, bool> reportTemporaryReadFailure,
             CancellationToken cancellationToken)
         {
             var media = GetMediaParameters(handle);
@@ -23,14 +23,14 @@ namespace SasahasoftTapeTestTool
             var blockSize = media.BlockSize > 1 ? checked((int)media.BlockSize) : 1;
             var firstBuffer = new byte[bufferSize];
             cancellationToken.ThrowIfCancellationRequested();
-            var firstOk = ReadFile(handle, firstBuffer, (uint)firstBuffer.Length, out var firstReadBytes, nint.Zero);
-            var firstError = firstOk ? 0 : Marshal.GetLastWin32Error();
-            var firstRead = checked((int)firstReadBytes);
+            var firstError = handle.Read(firstBuffer, firstBuffer.Length, out var firstRead);
 
-            if (firstRead >= 28 && firstBuffer.AsSpan(0, 8).SequenceEqual(MultiVolumeHeaderMagic))
+            if (firstRead >= 28 && IsMultiVolumeHeader(firstBuffer.AsSpan(0, firstRead)))
             {
-                var archiveId = new Guid(firstBuffer.AsSpan(8, 16));
-                var volume = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(firstBuffer.AsSpan(24, 4));
+                var firstInfo = ParseVolumeInfo(firstBuffer.AsSpan(0, firstRead));
+                var archiveId = firstInfo.ArchiveId;
+                var volume = firstInfo.Volume;
+                ReportLoadedTapeInfo(firstInfo, volume == 1 ? "先頭巻を確認" : "不一致: 先頭巻ではありません");
                 if (volume != 1)
                 {
                     throw new InvalidDataException($"先頭巻の番号が不正です。期待値=1, 読取値={volume}");
@@ -45,8 +45,8 @@ namespace SasahasoftTapeTestTool
                     requestNextTape,
                     progressCallback,
                     cancellationToken);
-                Directory.CreateDirectory(destinationDirectoryPath);
-                TarFile.ExtractToDirectory(archiveStream, destinationDirectoryPath, overwriteFiles: true);
+                archiveStream.VolumeChecked = (info, matches) => ReportLoadedTapeInfo(info, matches ? "復元時に照合済み" : "不一致: 復元中止");
+                ExtractArchiveEntries(archiveStream, destinationDirectoryPath, reportExtractionFailure, cancellationToken);
                 var drainBuffer = new byte[81920];
                 while (archiveStream.Read(drainBuffer, 0, drainBuffer.Length) > 0)
                 {
@@ -74,28 +74,46 @@ namespace SasahasoftTapeTestTool
 
             reportMediaExchangeSupport(false);
             var legacyPath = Path.Combine(Path.GetTempPath(), $"SasahosoftTape_LegacyRestore_{Guid.NewGuid():N}.tmp");
+            // テープ読み込みの失敗を混同しないよう、一時ファイルの操作だけを対象にする。
+            void WriteTemporary(Action operation)
+            {
+                try
+                {
+                    operation();
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+                {
+                    reportTemporaryWriteFailure(legacyPath, ex, false);
+                    throw;
+                }
+            }
+
             try
             {
-                using (var output = new FileStream(legacyPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                long total = firstRead;
+                FileStream output = null!;
+                // バッファーなしにして、書き込み失敗後のDisposeが再度フラッシュして例外を上書きしないようにする。
+                WriteTemporary(() => output = new FileStream(legacyPath, FileMode.Create, FileAccess.Write, FileShare.None, bufferSize: 0));
+                using (output)
                 {
-                    output.Write(firstBuffer, 0, firstRead);
-                    long total = firstRead;
+                    WriteTemporary(() => output.Write(firstBuffer, 0, firstRead));
+                    progressCallback?.Invoke(total);
                     if (firstError == 0)
                     {
                         var buffer = new byte[bufferSize];
                         while (true)
                         {
                             cancellationToken.ThrowIfCancellationRequested();
-                            var ok = ReadFile(handle, buffer, (uint)buffer.Length, out var readBytes, nint.Zero);
+                            var error = handle.Read(buffer, buffer.Length, out var readBytes);
                             if (readBytes > 0)
                             {
-                                output.Write(buffer, 0, checked((int)readBytes));
+                                WriteTemporary(() => output.Write(buffer, 0, readBytes));
                                 total += readBytes;
+                                progressCallback?.Invoke(total);
                             }
 
-                            if (!ok)
+                            if (error != 0)
                             {
-                                var error = Marshal.GetLastWin32Error();
                                 if (error is ErrorFilemarkDetected or ErrorNoDataDetected or ErrorEndOfMedia)
                                 {
                                     break;
@@ -111,10 +129,11 @@ namespace SasahasoftTapeTestTool
                         }
                     }
 
+                    WriteTemporary(output.Flush);
                     progressCallback?.Invoke(total);
                 }
 
-                return (new FileInfo(legacyPath).Length, ExtractArchiveToDirectory(legacyPath, destinationDirectoryPath));
+                return (total, ExtractArchiveToDirectory(legacyPath, destinationDirectoryPath, reportExtractionFailure, reportTemporaryReadFailure, cancellationToken));
             }
             finally
             {
@@ -125,7 +144,7 @@ namespace SasahasoftTapeTestTool
         /// <summary>物理レコードを検証し、複数巻tarのデータ部分だけを連続した読取ストリームとして公開する。</summary>
         private sealed class MultiVolumeTarReadStream : Stream
         {
-            private readonly SafeFileHandle _handle;
+            private readonly ITapeDevice _handle;
             private readonly byte[] _recordBuffer;
             private readonly int _blockSize;
             private readonly Guid _archiveId;
@@ -139,7 +158,7 @@ namespace SasahasoftTapeTestTool
             private bool _endRecordRead;
 
             public MultiVolumeTarReadStream(
-                SafeFileHandle handle,
+                ITapeDevice handle,
                 int bufferSize,
                 int blockSize,
                 Guid archiveId,
@@ -156,6 +175,7 @@ namespace SasahasoftTapeTestTool
                 _cancellationToken = cancellationToken;
             }
 
+            public Action<TapeVolumeInfo, bool>? VolumeChecked { get; set; }
             public long TotalPayloadBytes { get; private set; }
             public bool HasReachedEndRecord => _endRecordRead;
             public override bool CanRead => true;
@@ -217,10 +237,9 @@ namespace SasahasoftTapeTestTool
                 while (true)
                 {
                     _cancellationToken.ThrowIfCancellationRequested();
-                    var ok = ReadFile(_handle, _recordBuffer, (uint)_recordBuffer.Length, out var readBytes, nint.Zero);
-                    var read = checked((int)readBytes);
-                    var error = ok ? 0 : Marshal.GetLastWin32Error();
-                    if (error == ErrorEndOfMedia)
+                    var error = _handle.Read(_recordBuffer, _recordBuffer.Length, out var read);
+                    // 模擬テープは書き込み済みデータの末尾を常に「データ終端」と返すため、終了レコード前なら次巻へ進む。
+                    if (error == ErrorEndOfMedia || (_handle.IsVirtual && error == ErrorNoDataDetected))
                     {
                         AdvanceToNextTape();
                         continue;
@@ -236,12 +255,12 @@ namespace SasahasoftTapeTestTool
                         throw new Win32Exception(error, "複数巻tarレコードの読み込みに失敗しました。");
                     }
 
-                    if (!ok || read == 0)
+                    if (read == 0)
                     {
                         throw new InvalidDataException("複数巻tarのレコードを読み込めませんでした。");
                     }
 
-                    if (read >= 28 && _recordBuffer.AsSpan(0, 8).SequenceEqual(MultiVolumeHeaderMagic))
+                    if (read >= 28 && IsMultiVolumeHeader(_recordBuffer.AsSpan(0, read)))
                     {
                         ValidateVolumeHeader(read);
                         continue;
@@ -305,9 +324,7 @@ namespace SasahasoftTapeTestTool
                 }
 
                 _volume = nextVolume;
-                var ok = ReadFile(_handle, _recordBuffer, (uint)_recordBuffer.Length, out var readBytes, nint.Zero);
-                var read = checked((int)readBytes);
-                var error = ok ? 0 : Marshal.GetLastWin32Error();
+                var error = _handle.Read(_recordBuffer, _recordBuffer.Length, out var read);
                 if (error != 0 || read < 28)
                 {
                     throw new InvalidDataException("交換後のテープから巻ヘッダーを読み込めませんでした。");
@@ -318,16 +335,17 @@ namespace SasahasoftTapeTestTool
 
             private void ValidateVolumeHeader(int read)
             {
-                if (read < 28 || !_recordBuffer.AsSpan(0, 8).SequenceEqual(MultiVolumeHeaderMagic))
+                if (read < 28 || !IsMultiVolumeHeader(_recordBuffer.AsSpan(0, read)))
                 {
                     throw new InvalidDataException("交換後のテープに有効な巻ヘッダーがありません。");
                 }
 
-                var archiveId = new Guid(_recordBuffer.AsSpan(8, 16));
-                var volume = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(_recordBuffer.AsSpan(24, 4));
-                if (archiveId != _archiveId || volume != _volume)
+                var info = ParseVolumeInfo(_recordBuffer.AsSpan(0, read));
+                var matches = info.ArchiveId == _archiveId && info.Volume == _volume;
+                VolumeChecked?.Invoke(info, matches);
+                if (!matches)
                 {
-                    throw new InvalidDataException($"巻ヘッダーが連続していません。期待巻={_volume}, 読取巻={volume}");
+                    throw new InvalidDataException($"巻ヘッダーが連続していません。期待巻={_volume}, 読取巻={info.Volume}");
                 }
             }
         }

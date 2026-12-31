@@ -1,5 +1,3 @@
-using Microsoft.Win32.SafeHandles;
-using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Formats.Tar;
 
@@ -7,14 +5,15 @@ namespace SasahasoftTapeTestTool
 {
     public partial class Form1
     {
-        /// <summary>tar生成結果を一時ファイルにせず、検証可能なレコードに分けて複数巻へ直接書き込む。</summary>
+        /// <summary>tar生成結果を一時ファイルにせず複数巻へ書き込み、終端レコードとFileMarkで完了を示す。</summary>
         private TapeWriteStatistics WriteMultiVolumeTarArchiveStreaming(
-            SafeFileHandle handle,
+            ITapeDevice handle,
             string sourceDirectoryPath,
             int bufferSize,
             Action<long>? progressCallback,
             Func<int, bool> requestNextTape,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            Action<string, Exception, bool> reportDiskFailure)
         {
             var media = GetMediaParameters(handle);
             ValidateTapeBufferSize(bufferSize, media.BlockSize);
@@ -24,22 +23,28 @@ namespace SasahasoftTapeTestTool
                 bufferSize,
                 blockSize,
                 Guid.NewGuid(),
+                sourceDirectoryPath,
                 requestNextTape,
                 progressCallback,
                 cancellationToken);
+            tapeStream.VolumeWritten = info => ReportLoadedTapeInfo(info, "書き込み済み");
+            ReportLoadedTapeInfo(tapeStream.CurrentVolumeInfo, "書き込み済み");
 
-            TarFile.CreateFromDirectory(sourceDirectoryPath, tapeStream, includeBaseDirectory: true);
+            CreateArchiveWithAccessSkipping(sourceDirectoryPath, tapeStream, reportDiskFailure, cancellationToken);
             tapeStream.Complete();
+            WriteSingleFileMark(handle);
             return tapeStream.GetWriteStatistics();
         }
 
         /// <summary>tarデータを一定サイズのチェックサム付き物理レコードとしてテープへ送る。</summary>
         private sealed class MultiVolumeTarWriteStream : Stream
         {
-            private readonly SafeFileHandle _handle;
+            private readonly ITapeDevice _handle;
             private readonly int _blockSize;
+            private readonly int _bufferSize;
             private readonly byte[] _payloadBuffer;
             private readonly Guid _archiveId;
+            private readonly byte[] _sourcePathBytes;
             private readonly Func<int, bool> _requestNextTape;
             private readonly Action<long>? _progressCallback;
             private readonly CancellationToken _cancellationToken;
@@ -51,21 +56,25 @@ namespace SasahasoftTapeTestTool
             private long _totalTapeBytes;
             private int _minimumWriteSize = int.MaxValue;
             private int _maximumWriteSize;
-            private long _nextProgress = IoProgressReportIntervalBytes;
             private bool _completed;
 
             public MultiVolumeTarWriteStream(
-                SafeFileHandle handle,
+                ITapeDevice handle,
                 int bufferSize,
                 int blockSize,
                 Guid archiveId,
+                string sourceDirectoryPath,
                 Func<int, bool> requestNextTape,
                 Action<long>? progressCallback,
                 CancellationToken cancellationToken)
             {
                 _handle = handle;
                 _blockSize = blockSize;
+                _bufferSize = bufferSize;
                 _archiveId = archiveId;
+                _sourcePathBytes = EncodeSourcePath(sourceDirectoryPath);
+                _ = BuildVolumeMetadataHeader(archiveId, 1, _sourcePathBytes, blockSize, bufferSize);
+
                 _requestNextTape = requestNextTape;
                 _progressCallback = progressCallback;
                 _cancellationToken = cancellationToken;
@@ -87,6 +96,8 @@ namespace SasahasoftTapeTestTool
                 WriteVolumeHeader();
             }
 
+            public Action<TapeVolumeInfo>? VolumeWritten { get; set; }
+            public TapeVolumeInfo CurrentVolumeInfo => new(_archiveId, _volume, MetadataEncoding.GetString(_sourcePathBytes));
             public override bool CanRead => false;
             public override bool CanSeek => false;
             public override bool CanWrite => !_completed;
@@ -161,11 +172,7 @@ namespace SasahasoftTapeTestTool
                 _payloadBytes += payload.Length;
                 _sequence++;
                 _payloadCount = 0;
-                if (_progressCallback is not null && _payloadBytes >= _nextProgress)
-                {
-                    _progressCallback(_payloadBytes);
-                    _nextProgress = ((_payloadBytes / IoProgressReportIntervalBytes) + 1) * IoProgressReportIntervalBytes;
-                }
+                _progressCallback?.Invoke(_payloadBytes);
             }
 
             private void WriteDataRecordWithRetry(byte[] payload)
@@ -196,12 +203,10 @@ namespace SasahasoftTapeTestTool
             {
                 while (true)
                 {
-                    var raw = new byte[28];
-                    MultiVolumeHeaderMagic.CopyTo(raw, 0);
-                    _archiveId.TryWriteBytes(raw.AsSpan(8, 16));
-                    System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(raw.AsSpan(24, 4), _volume);
-                    if (TryWritePhysicalRecord(PadMultiVolumeRecord(raw, _blockSize)))
+                    var header = BuildVolumeMetadataHeader(_archiveId, _volume, _sourcePathBytes, _blockSize, _bufferSize);
+                    if (TryWritePhysicalRecord(header))
                     {
+                        VolumeWritten?.Invoke(CurrentVolumeInfo);
                         return;
                     }
 
@@ -248,7 +253,8 @@ namespace SasahasoftTapeTestTool
 
             private bool TryWritePhysicalRecord(byte[] record)
             {
-                if (WriteFile(_handle, record, (uint)record.Length, out var written, nint.Zero))
+                var error = _handle.Write(record, record.Length, out var written);
+                if (error == 0)
                 {
                     if (written != record.Length)
                     {
@@ -257,12 +263,11 @@ namespace SasahasoftTapeTestTool
 
                     _writeCalls++;
                     _totalTapeBytes += written;
-                    _minimumWriteSize = Math.Min(_minimumWriteSize, checked((int)written));
-                    _maximumWriteSize = Math.Max(_maximumWriteSize, checked((int)written));
+                    _minimumWriteSize = Math.Min(_minimumWriteSize, written);
+                    _maximumWriteSize = Math.Max(_maximumWriteSize, written);
                     return true;
                 }
 
-                var error = Marshal.GetLastWin32Error();
                 if (error == ErrorEndOfMedia)
                 {
                     return false;

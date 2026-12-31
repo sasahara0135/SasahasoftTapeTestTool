@@ -1,0 +1,62 @@
+using System.Threading;
+
+namespace SasahasoftTapeTestTool
+{
+    public partial class Form1
+    {
+        private sealed class IoStatusSnapshot(string operation, long? totalBytes)
+        {
+            public readonly string Operation = operation;
+            public readonly long? TotalBytes = totalBytes;
+            public long TransferredBytes;
+            public long SampleBytes;
+            public TimeSpan SampleTime;
+            public long LastLoggedBytes;
+            public long NextLogBytes = IoProgressReportIntervalBytes;
+            public bool HasSkippedFiles;
+        }
+
+        private IoStatusSnapshot? _ioStatusSnapshot;
+
+        private void UpdateIoStatus(bool force = false, string? outcome = null)
+        {
+            var snapshot = _ioStatusSnapshot;
+            if (snapshot is null) return;
+
+            var elapsed = _ioElapsedStopwatch.Elapsed;
+            var interval = elapsed - snapshot.SampleTime;
+            if (!force && interval < TimeSpan.FromSeconds(1)) return;
+
+            var bytes = Interlocked.Read(ref snapshot.TransferredBytes);
+            var speed = interval.TotalSeconds > 0
+                ? Math.Max(0, bytes - snapshot.SampleBytes) / interval.TotalSeconds / (1024d * 1024d)
+                : 0;
+            var total = snapshot.TotalBytes;
+            var count = total.HasValue ? $"{bytes:N0} / {total.Value:N0} バイト" : $"{bytes:N0} バイト";
+            var activity = outcome == "完了" && snapshot.HasSkippedFiles ? "完了 (スキップあり)"
+                : outcome ?? (bytes == snapshot.SampleBytes ? "進捗更新待ち" : "転送中");
+            statusLabelIo.Text = $"{snapshot.Operation}: {activity} | 転送量: {count} | 現在速度: {speed:F3} MiB/s";
+
+            if (total.HasValue)
+            {
+                var ratio = total.Value == 0 ? 1d : Math.Clamp((double)bytes / total.Value, 0d, 1d);
+                progressBarIo.Value = Math.Clamp((int)Math.Round(ratio * progressBarIo.Maximum), progressBarIo.Minimum, progressBarIo.Maximum);
+                labelIoProgress.Text = $"{snapshot.Operation}: {count} ({ratio:P0})";
+            }
+            else
+            {
+                labelIoProgress.Text = $"{snapshot.Operation}: {bytes:N0} バイト転送中 (総量不明)";
+            }
+
+            if (bytes >= snapshot.NextLogBytes || (force && bytes != snapshot.LastLoggedBytes))
+            {
+                AppendLog($"[{DateTime.Now:HH:mm:ss}] 入出力状況({snapshot.Operation}): {bytes:N0} バイト, 現在速度={speed:F3} MiB/s");
+                snapshot.LastLoggedBytes = bytes;
+                snapshot.NextLogBytes = (bytes / IoProgressReportIntervalBytes + 1) * IoProgressReportIntervalBytes;
+            }
+
+            snapshot.SampleBytes = bytes;
+            snapshot.SampleTime = elapsed;
+        }
+    }
+}

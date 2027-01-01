@@ -1,8 +1,8 @@
-# Builds the win-x64 self-contained (.NET runtime included) executable into .\ReleseBuild
+# Builds the win-x64 self-contained (.NET runtime included) executable into .\ReleaseBuild
 $ErrorActionPreference = 'Stop'
 
 $project = Join-Path $PSScriptRoot 'SasahasoftTapeTestTool.csproj'
-$output = Join-Path $PSScriptRoot 'ReleseBuild'
+$output = Join-Path $PSScriptRoot 'ReleaseBuild'
 
 New-Item -ItemType Directory -Path $output -Force | Out-Null
 
@@ -18,7 +18,7 @@ if ($LASTEXITCODE -ne 0) {
 	exit $LASTEXITCODE
 }
 
-foreach ($name in 'LICENSE.txt', 'README.md', 'Headder.md') {
+foreach ($name in 'LICENSE.txt', 'README.md', 'Header.md') {
 	Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $output -Force
 }
 

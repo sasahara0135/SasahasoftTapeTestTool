@@ -5,6 +5,7 @@ using System.Formats.Tar;
 using System.IO.Compression;
 using System.Text;
 using System.Runtime.InteropServices;
+using System.Reflection;
 using static SasahasoftTapeTestTool.ArchiveMetadata;
 using static SasahasoftTapeTestTool.DiskFailures;
 
@@ -134,6 +135,8 @@ namespace SasahasoftTapeTestTool
         {
             _preferencesStore = preferencesStore;
             InitializeComponent();
+            var fileVersion = typeof(Form1).Assembly.GetCustomAttribute<AssemblyFileVersionAttribute>()?.Version;
+            Text = $"{Text} (ファイルバージョン: {(string.IsNullOrWhiteSpace(fileVersion) ? "不明" : fileVersion)})";
             InitializeVirtualTapeUi();
             comboBoxEraseType.SelectedIndex = 0;
             UpdateArchiveFormatToggleButtonText();
@@ -1756,7 +1759,7 @@ namespace SasahasoftTapeTestTool
         private void UpdateIoElapsedLabel()
         {
             var elapsed = _ioElapsedStopwatch.Elapsed;
-            labelIoElapsed.Text = $"経過時間: {(int)elapsed.TotalHours:00}:{elapsed.Minutes:00}:{elapsed.Seconds:00}";
+            statusLabelElapsed.Text = $"経過時間: {(int)elapsed.TotalHours:00}:{elapsed.Minutes:00}:{elapsed.Seconds:00}";
         }
 
         /// <summary>
@@ -1776,7 +1779,7 @@ namespace SasahasoftTapeTestTool
             var hasKnownTotal = totalBytes.HasValue && totalBytes.Value >= 0;
             var snapshot = new IoStatus.IoStatusSnapshot(label, hasKnownTotal ? totalBytes : null);
             _ioStatusSnapshot = snapshot;
-            statusLabelIo.Text = $"{label}: 開始 | 転送量: 0 バイト | 現在速度: 0.000 MiB/s";
+            statusLabelIo.Text = $"{label}: 開始 | 転送量: {IoStatus.FormatTransferred(0, null)} | 現在速度: 0.000 MiB/s";
             progressBarIo.Visible = true;
             if (hasKnownTotal)
             {
@@ -2770,6 +2773,11 @@ namespace SasahasoftTapeTestTool
             }
             progressCallback?.Invoke(totalRead);
             return totalRead;
+        }
+
+        private void checkBoxButtonTapeSpeedTest_CheckedChanged(object sender, EventArgs e)
+        {
+            buttonTapeSpeedTest.Enabled = checkBoxButtonTapeSpeedTest.Checked;
         }
     }
 }

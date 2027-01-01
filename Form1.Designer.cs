@@ -57,24 +57,24 @@
             buttonTapeSpeedTest = new Button();
             labelMediaExchange = new Label();
             labelIoProgress = new Label();
-            labelIoElapsed = new Label();
+            statusLabelElapsed = new ToolStripStatusLabel();
             labelTapePosition = new Label();
             labelTapeBlockSize = new Label();
             statusStripIo = new StatusStrip();
             statusLabelIo = new ToolStripStatusLabel();
-            progressBarIo = new ProgressBar();
+            progressBarIo = new ToolStripProgressBar();
             textBoxLog = new TextBox();
             textBoxDiskFailures = new TextBox();
             labelDiskFailures = new Label();
             splitLogs = new SplitContainer();
             panel1 = new Panel();
+            checkBoxButtonTapeSpeedTest = new CheckBox();
             buttonCreateVirtualTapes = new Button();
             panel3 = new Panel();
             labelTapeMode = new Label();
             comboBoxTapeMode = new ComboBox();
             buttonSelectVirtualTape = new Button();
             panel5 = new Panel();
-            panel4 = new Panel();
             panelLoadedTapeInfo = new Panel();
             buttonRefreshLoadedTapeInfo = new Button();
             labelLoadedTapeInfo = new Label();
@@ -223,9 +223,9 @@
             labelPartitionStatus.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
             labelPartitionStatus.AutoEllipsis = true;
             labelPartitionStatus.BorderStyle = BorderStyle.FixedSingle;
-            labelPartitionStatus.Location = new Point(13, 979);
+            labelPartitionStatus.Location = new Point(15, 799);
             labelPartitionStatus.Name = "labelPartitionStatus";
-            labelPartitionStatus.Size = new Size(1524, 44);
+            labelPartitionStatus.Size = new Size(1529, 44);
             labelPartitionStatus.TabIndex = 41;
             labelPartitionStatus.Text = "パーティション: 未取得";
             labelPartitionStatus.TextAlign = ContentAlignment.MiddleLeft;
@@ -374,11 +374,12 @@
             // 
             // buttonTapeSpeedTest
             // 
+            buttonTapeSpeedTest.Enabled = false;
             buttonTapeSpeedTest.Location = new Point(220, 86);
             buttonTapeSpeedTest.Name = "buttonTapeSpeedTest";
             buttonTapeSpeedTest.Size = new Size(170, 104);
             buttonTapeSpeedTest.TabIndex = 42;
-            buttonTapeSpeedTest.Text = "4 GiB\r\n書き込み・読込テスト";
+            buttonTapeSpeedTest.Text = "破壊式4 GiB\r\n書き込み・読込テスト";
             buttonTapeSpeedTest.UseVisualStyleBackColor = true;
             buttonTapeSpeedTest.Click += buttonTapeSpeedTest_Click;
             // 
@@ -389,7 +390,7 @@
             labelMediaExchange.Location = new Point(13, 443);
             labelMediaExchange.Margin = new Padding(4, 0, 4, 0);
             labelMediaExchange.Name = "labelMediaExchange";
-            labelMediaExchange.Size = new Size(1525, 25);
+            labelMediaExchange.Size = new Size(1537, 25);
             labelMediaExchange.TabIndex = 40;
             labelMediaExchange.Text = "メディア交換: 待機中";
             // 
@@ -400,29 +401,25 @@
             labelIoProgress.Location = new Point(13, 403);
             labelIoProgress.Margin = new Padding(4, 0, 4, 0);
             labelIoProgress.Name = "labelIoProgress";
-            labelIoProgress.Size = new Size(1031, 25);
+            labelIoProgress.Size = new Size(1537, 25);
             labelIoProgress.TabIndex = 35;
             labelIoProgress.Text = "入出力進捗: 待機中";
             // 
-            // labelIoElapsed
+            // statusLabelElapsed
             // 
-            labelIoElapsed.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-            labelIoElapsed.Location = new Point(1052, 403);
-            labelIoElapsed.Margin = new Padding(4, 0, 4, 0);
-            labelIoElapsed.Name = "labelIoElapsed";
-            labelIoElapsed.Size = new Size(166, 25);
-            labelIoElapsed.TabIndex = 37;
-            labelIoElapsed.Text = "経過時間: 00:00:00";
+            statusLabelElapsed.Name = "statusLabelElapsed";
+            statusLabelElapsed.Size = new Size(161, 25);
+            statusLabelElapsed.Text = "経過時間: 00:00:00";
             // 
             // labelTapePosition
             // 
             labelTapePosition.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
             labelTapePosition.AutoEllipsis = true;
             labelTapePosition.BorderStyle = BorderStyle.FixedSingle;
-            labelTapePosition.Location = new Point(13, 1029);
+            labelTapePosition.Location = new Point(15, 843);
             labelTapePosition.Margin = new Padding(4, 0, 4, 0);
             labelTapePosition.Name = "labelTapePosition";
-            labelTapePosition.Size = new Size(1524, 44);
+            labelTapePosition.Size = new Size(1529, 44);
             labelTapePosition.TabIndex = 38;
             labelTapePosition.Text = "現在テープ位置: 未取得";
             labelTapePosition.TextAlign = ContentAlignment.MiddleLeft;
@@ -432,10 +429,10 @@
             labelTapeBlockSize.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
             labelTapeBlockSize.AutoEllipsis = true;
             labelTapeBlockSize.BorderStyle = BorderStyle.FixedSingle;
-            labelTapeBlockSize.Location = new Point(13, 1083);
+            labelTapeBlockSize.Location = new Point(15, 887);
             labelTapeBlockSize.Margin = new Padding(4, 0, 4, 0);
             labelTapeBlockSize.Name = "labelTapeBlockSize";
-            labelTapeBlockSize.Size = new Size(1525, 44);
+            labelTapeBlockSize.Size = new Size(1529, 44);
             labelTapeBlockSize.TabIndex = 39;
             labelTapeBlockSize.Text = "現在ブロックサイズ: 未取得";
             labelTapeBlockSize.TextAlign = ContentAlignment.MiddleLeft;
@@ -443,29 +440,27 @@
             // statusStripIo
             // 
             statusStripIo.ImageScalingSize = new Size(24, 24);
-            statusStripIo.Items.AddRange(new ToolStripItem[] { statusLabelIo });
-            statusStripIo.LayoutStyle = ToolStripLayoutStyle.HorizontalStackWithOverflow;
-            statusStripIo.Location = new Point(0, 1135);
+            statusStripIo.Items.AddRange(new ToolStripItem[] { statusLabelIo, statusLabelElapsed, progressBarIo });
+            statusStripIo.Location = new Point(0, 968);
             statusStripIo.Name = "statusStripIo";
-            statusStripIo.Size = new Size(1550, 32);
+            statusStripIo.Size = new Size(1562, 32);
+            statusStripIo.SizingGrip = false;
             statusStripIo.TabIndex = 0;
             // 
             // statusLabelIo
             // 
             statusLabelIo.Name = "statusLabelIo";
-            statusLabelIo.Size = new Size(169, 25);
+            statusLabelIo.Size = new Size(1386, 25);
             statusLabelIo.Spring = true;
             statusLabelIo.Text = "テープ入出力: 待機中";
             statusLabelIo.TextAlign = ContentAlignment.MiddleLeft;
             // 
             // progressBarIo
             // 
-            progressBarIo.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-            progressBarIo.Location = new Point(1225, 394);
+            progressBarIo.AutoSize = false;
             progressBarIo.MarqueeAnimationSpeed = 30;
             progressBarIo.Name = "progressBarIo";
-            progressBarIo.Size = new Size(313, 43);
-            progressBarIo.TabIndex = 36;
+            progressBarIo.Size = new Size(250, 24);
             progressBarIo.Visible = false;
             // 
             // textBoxLog
@@ -476,7 +471,7 @@
             textBoxLog.Name = "textBoxLog";
             textBoxLog.ReadOnly = true;
             textBoxLog.ScrollBars = ScrollBars.Both;
-            textBoxLog.Size = new Size(757, 477);
+            textBoxLog.Size = new Size(761, 310);
             textBoxLog.TabIndex = 28;
             textBoxLog.WordWrap = false;
             // 
@@ -488,7 +483,7 @@
             textBoxDiskFailures.Name = "textBoxDiskFailures";
             textBoxDiskFailures.ReadOnly = true;
             textBoxDiskFailures.ScrollBars = ScrollBars.Both;
-            textBoxDiskFailures.Size = new Size(764, 452);
+            textBoxDiskFailures.Size = new Size(772, 285);
             textBoxDiskFailures.TabIndex = 0;
             textBoxDiskFailures.WordWrap = false;
             // 
@@ -497,7 +492,7 @@
             labelDiskFailures.Dock = DockStyle.Top;
             labelDiskFailures.Location = new Point(0, 0);
             labelDiskFailures.Name = "labelDiskFailures";
-            labelDiskFailures.Size = new Size(764, 25);
+            labelDiskFailures.Size = new Size(772, 25);
             labelDiskFailures.TabIndex = 1;
             labelDiskFailures.Text = "ディスク入出力の失敗 (実行中のみ保持)";
             // 
@@ -515,14 +510,15 @@
             // 
             splitLogs.Panel2.Controls.Add(textBoxDiskFailures);
             splitLogs.Panel2.Controls.Add(labelDiskFailures);
-            splitLogs.Size = new Size(1525, 477);
-            splitLogs.SplitterDistance = 757;
+            splitLogs.Size = new Size(1537, 310);
+            splitLogs.SplitterDistance = 761;
             splitLogs.TabIndex = 42;
             // 
             // panel1
             // 
             panel1.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             panel1.BorderStyle = BorderStyle.FixedSingle;
+            panel1.Controls.Add(checkBoxButtonTapeSpeedTest);
             panel1.Controls.Add(buttonEraseTape);
             panel1.Controls.Add(buttonPartitionTools);
             panel1.Controls.Add(buttonTapeSpeedTest);
@@ -530,8 +526,19 @@
             panel1.Controls.Add(comboBoxEraseType);
             panel1.Location = new Point(1111, 161);
             panel1.Name = "panel1";
-            panel1.Size = new Size(427, 220);
+            panel1.Size = new Size(439, 220);
             panel1.TabIndex = 29;
+            // 
+            // checkBoxButtonTapeSpeedTest
+            // 
+            checkBoxButtonTapeSpeedTest.AutoSize = true;
+            checkBoxButtonTapeSpeedTest.Location = new Point(225, 51);
+            checkBoxButtonTapeSpeedTest.Name = "checkBoxButtonTapeSpeedTest";
+            checkBoxButtonTapeSpeedTest.Size = new Size(169, 29);
+            checkBoxButtonTapeSpeedTest.TabIndex = 47;
+            checkBoxButtonTapeSpeedTest.Text = "デバイス性能テスト";
+            checkBoxButtonTapeSpeedTest.UseVisualStyleBackColor = true;
+            checkBoxButtonTapeSpeedTest.CheckedChanged += checkBoxButtonTapeSpeedTest_CheckedChanged;
             // 
             // buttonCreateVirtualTapes
             // 
@@ -607,16 +614,8 @@
             panel5.Controls.Add(buttonCancelOperation);
             panel5.Location = new Point(505, 12);
             panel5.Name = "panel5";
-            panel5.Size = new Size(1032, 61);
+            panel5.Size = new Size(1044, 61);
             panel5.TabIndex = 34;
-            // 
-            // panel4
-            // 
-            panel4.Dock = DockStyle.Bottom;
-            panel4.Location = new Point(0, 966);
-            panel4.Name = "panel4";
-            panel4.Size = new Size(1550, 169);
-            panel4.TabIndex = 43;
             // 
             // panelLoadedTapeInfo
             // 
@@ -626,7 +625,7 @@
             panelLoadedTapeInfo.Controls.Add(labelLoadedTapeInfo);
             panelLoadedTapeInfo.Location = new Point(11, 79);
             panelLoadedTapeInfo.Name = "panelLoadedTapeInfo";
-            panelLoadedTapeInfo.Size = new Size(1526, 70);
+            panelLoadedTapeInfo.Size = new Size(1538, 70);
             panelLoadedTapeInfo.TabIndex = 44;
             // 
             // buttonRefreshLoadedTapeInfo
@@ -645,7 +644,7 @@
             labelLoadedTapeInfo.AutoEllipsis = true;
             labelLoadedTapeInfo.Location = new Point(185, 5);
             labelLoadedTapeInfo.Name = "labelLoadedTapeInfo";
-            labelLoadedTapeInfo.Size = new Size(1331, 60);
+            labelLoadedTapeInfo.Size = new Size(1343, 60);
             labelLoadedTapeInfo.TabIndex = 1;
             labelLoadedTapeInfo.Text = "セット中のテープ情報: 未確認。指定Indexを確認してください";
             labelLoadedTapeInfo.TextAlign = ContentAlignment.MiddleLeft;
@@ -666,24 +665,21 @@
             // 
             AutoScaleDimensions = new SizeF(10F, 25F);
             AutoScaleMode = AutoScaleMode.Font;
-            ClientSize = new Size(1550, 1167);
-            Controls.Add(panel6);
-            Controls.Add(panelLoadedTapeInfo);
+            ClientSize = new Size(1562, 1000);
+            Controls.Add(labelTapeBlockSize);
             Controls.Add(labelPartitionStatus);
             Controls.Add(labelTapePosition);
-            Controls.Add(labelTapeBlockSize);
-            Controls.Add(panel4);
             Controls.Add(statusStripIo);
+            Controls.Add(panel6);
+            Controls.Add(panelLoadedTapeInfo);
             Controls.Add(panel5);
             Controls.Add(panel3);
             Controls.Add(panel1);
             Controls.Add(labelMediaExchange);
             Controls.Add(labelIoProgress);
-            Controls.Add(labelIoElapsed);
-            Controls.Add(progressBarIo);
             Controls.Add(splitLogs);
             Margin = new Padding(4, 5, 4, 5);
-            MinimumSize = new Size(1133, 893);
+            MinimumSize = new Size(1130, 900);
             Name = "Form1";
             Text = "シンプルテープドライブユーティリティ";
             ((System.ComponentModel.ISupportInitialize)numericDriveIndex).EndInit();
@@ -769,16 +765,16 @@
         private Label labelMediaExchange;
         /// <summary>現在のテープ入出力状態を表示するラベル。</summary>
         private Label labelIoProgress;
-        /// <summary>テープ入出力の経過時間を表示するラベル。</summary>
-        private Label labelIoElapsed;
         /// <summary>現在のテープパーティションとブロック位置を表示するラベル。</summary>
         private Label labelTapePosition;
         /// <summary>現在のテープブロックサイズを表示するラベル。</summary>
         private Label labelTapeBlockSize;
         private StatusStrip statusStripIo;
         private ToolStripStatusLabel statusLabelIo;
-        /// <summary>テープ入出力の進捗を表示するプログレスバー。</summary>
-        private ProgressBar progressBarIo;
+        /// <summary>テープ入出力の経過時間を表示するステータス項目。</summary>
+        private ToolStripStatusLabel statusLabelElapsed;
+        /// <summary>テープ入出力の進捗を表示するステータスバー上のプログレスバー。</summary>
+        private ToolStripProgressBar progressBarIo;
         /// <summary>操作・結果・進捗を表示する読み取り専用のログ欄。</summary>
         private TextBox textBoxLog;
         private TextBox textBoxDiskFailures;
@@ -787,7 +783,6 @@
         private Panel panel1;
         private Panel panel3;
         private Panel panel5;
-        private Panel panel4;
         private Panel panelLoadedTapeInfo;
         private Button buttonRefreshLoadedTapeInfo;
         private Label labelLoadedTapeInfo;
@@ -796,5 +791,6 @@
         private Button buttonSelectVirtualTape;
         private Button buttonCreateVirtualTapes;
         private Panel panel6;
+        private CheckBox checkBoxButtonTapeSpeedTest;
     }
 }

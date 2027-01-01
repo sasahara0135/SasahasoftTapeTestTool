@@ -18,9 +18,19 @@ namespace SasahasoftTapeTestTool
             public bool HasSkippedFiles;
         }
 
+        /// <summary>転送量をバイト数と、その MiB・GiB 換算 (1 MiB = 1,048,576 バイト) で整形する。</summary>
+        internal static string FormatTransferred(long bytes, long? totalBytes)
+        {
+            const double MiB = 1024d * 1024d;
+            const double GiB = MiB * 1024d;
+            return totalBytes is long total
+                ? $"{bytes:N0} / {total:N0} バイト ({bytes / MiB:N1} / {total / MiB:N1} MiB, {bytes / GiB:N2} / {total / GiB:N2} GiB)"
+                : $"{bytes:N0} バイト ({bytes / MiB:N1} MiB, {bytes / GiB:N2} GiB)";
+        }
+
         /// <summary>転送量と経過時間から速度・進捗を計算し、画面と必要に応じてログを更新する。</summary>
         internal static void Update(IoStatusSnapshot? snapshot, TimeSpan elapsed, ToolStripStatusLabel statusLabelIo,
-            ProgressBar progressBarIo, Label labelIoProgress, Action<string> appendLog, bool force = false, string? outcome = null)
+            ToolStripProgressBar progressBarIo, Label labelIoProgress, Action<string> appendLog, bool force = false, string? outcome = null)
         {
             if (snapshot is null) return;
 
@@ -35,7 +45,7 @@ namespace SasahasoftTapeTestTool
             var count = total.HasValue ? $"{bytes:N0} / {total.Value:N0} バイト" : $"{bytes:N0} バイト";
             var activity = outcome == "完了" && snapshot.HasSkippedFiles ? "完了 (スキップあり)"
                 : outcome ?? (bytes == snapshot.SampleBytes ? "進捗更新待ち" : "転送中");
-            statusLabelIo.Text = $"{snapshot.Operation}: {activity} | 転送量: {count} | 現在速度: {speed:F3} MiB/s";
+            statusLabelIo.Text = $"{snapshot.Operation}: {activity} | 転送量: {FormatTransferred(bytes, total)} | 現在速度: {speed:F3} MiB/s";
 
             if (total.HasValue)
             {

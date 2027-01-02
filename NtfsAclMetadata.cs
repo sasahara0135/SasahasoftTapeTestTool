@@ -6,7 +6,9 @@ namespace SasahasoftTapeTestTool
 {
     internal static class NtfsAclMetadata
     {
+        /// <summary>DACL を格納する PAX 属性名。</summary>
         internal const string AttributeName = "Sasahasoft.ntfs.dacl.v1";
+        /// <summary>Base64 とヘッダーを含める保存可能な DACL の最大文字数。</summary>
         private const int MaximumEncodedLength = 100_000;
 
         /// <summary>ファイルまたはフォルダの DACL を PAX 属性として格納できる形式にする。</summary>

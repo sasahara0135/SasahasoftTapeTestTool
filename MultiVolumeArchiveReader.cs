@@ -7,8 +7,11 @@ namespace SasahasoftTapeTestTool
 {
     internal static class MultiVolumeArchiveReader
     {
+        /// <summary>テープ末尾の FileMark を検出した場合の Win32 エラーコード。</summary>
         private const int ErrorFilemarkDetected = 1101;
+        /// <summary>テープに読み取り対象データがない場合の Win32 エラーコード。</summary>
         private const int ErrorNoDataDetected = 1104;
+        /// <summary>テープ媒体の終端に到達した場合の Win32 エラーコード。</summary>
         private const int ErrorEndOfMedia = 1100;
 
         /// <summary>複数巻tarはテープからtar展開へ直接ストリーミングし、旧単巻形式だけ一時ファイルへ退避する。</summary>
@@ -160,20 +163,35 @@ namespace SasahasoftTapeTestTool
         /// <summary>物理レコードを検証し、複数巻tarのデータ部分だけを連続した読取ストリームとして公開する。</summary>
         private sealed class MultiVolumeTarReadStream : Stream
         {
+            /// <summary>レコードの読み取りに使用するテープ操作窓口。</summary>
             private readonly ITapeDevice _handle;
+            /// <summary>テープから読み取る物理レコードの一時バッファー。</summary>
             private readonly byte[] _recordBuffer;
+            /// <summary>テープ媒体のブロックサイズ。</summary>
             private readonly int _blockSize;
+            /// <summary>読み取り中のアーカイブ識別子。</summary>
             private readonly Guid _archiveId;
+            /// <summary>次巻への交換を要求する処理。</summary>
             private readonly Func<int, bool> _requestNextTape;
+            /// <summary>読み取ったバイト数を通知する処理。</summary>
             private readonly Action<long>? _progressCallback;
+            /// <summary>媒体ブロックサイズを取得する処理。</summary>
             private readonly Func<ITapeDevice, uint> _getMediaBlockSize;
+            /// <summary>テープバッファーサイズを検証する処理。</summary>
             private readonly Action<int, uint> _validateTapeBufferSize;
+            /// <summary>交換後にテープを巻き戻す処理。</summary>
             private readonly Action<ITapeDevice> _rewindTape;
+            /// <summary>読み取り処理をキャンセルするトークン。</summary>
             private readonly CancellationToken _cancellationToken;
+            /// <summary>現在読み取り中の巻番号。</summary>
             private int _volume = 1;
+            /// <summary>次に期待する物理レコードの連番。</summary>
             private long _expectedSequence;
+            /// <summary>現在レコード内のペイロード開始位置。</summary>
             private int _payloadOffset;
+            /// <summary>現在レコード内のペイロード長。</summary>
             private int _payloadLength;
+            /// <summary>正常な終了レコードを読み取ったか。</summary>
             private bool _endRecordRead;
 
             /// <summary>媒体操作、交換、進捗通知を受け取り、複数巻の読み出し状態を初期化する。</summary>

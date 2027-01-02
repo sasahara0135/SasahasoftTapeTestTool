@@ -2,17 +2,25 @@ namespace SasahasoftTapeTestTool
 {
     internal static class MultiVolumeFormat
     {
+        /// <summary>複数巻物理レコードヘッダーの固定バイト長。</summary>
         internal const int MultiVolumeRecordHeaderLength = 72;
+        /// <summary>巻ヘッダーを示す識別マジック。</summary>
         internal static readonly byte[] MultiVolumeHeaderMagic = "SSTMVOL1"u8.ToArray();
+        /// <summary>データレコードを示す識別マジック。</summary>
         internal static readonly byte[] MultiVolumeDataMagic = "SSTMDAT1"u8.ToArray();
+        /// <summary>終了レコードを示す識別マジック。</summary>
         internal static readonly byte[] MultiVolumeEndMagic = "SSTMEND1"u8.ToArray();
     }
 
     internal static class TapeMediaExchange
     {
+        /// <summary>テープ先頭へ巻き戻す移動方式。</summary>
         private const uint TapeRewind = 0;
+        /// <summary>論理ブロック位置へ移動する移動方式。</summary>
         private const uint TapeLogicalBlock = 2;
+        /// <summary>指定操作がドライブで未対応の場合の Win32 エラーコード。</summary>
         private const uint ErrorInvalidFunction = 1;
+        /// <summary>交換後の媒体変更を示す Win32 エラーコード。</summary>
         private const uint ErrorMediaChanged = 1110;
 
         /// <summary>交換後の媒体変更通知を一度だけ受け付け、先頭へ巻き戻す。</summary>

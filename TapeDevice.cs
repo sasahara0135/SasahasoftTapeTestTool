@@ -46,11 +46,16 @@ namespace SasahasoftTapeTestTool
     /// <summary>Win32 テープ API による物理ドライブ。ハンドルを所有する。</summary>
     internal sealed class PhysicalTapeDevice : ITapeDevice
     {
+        /// <summary>テープ媒体の容量やブロック設定を取得する操作種別。</summary>
         private const uint GetTapeMediaInformation = 0;
+        /// <summary>テープドライブの機能や設定を取得する操作種別。</summary>
         private const uint GetTapeDriveInformation = 1;
+        /// <summary>テープドライブの圧縮などの設定を変更する操作種別。</summary>
         private const uint SetTapeDriveInformation = 1;
+        /// <summary>SCSI パススルー要求を DeviceIoControl に送る IOCTL コード。</summary>
         private const uint IoctlScsiPassThrough = 0x0004D004;
 
+        /// <summary>所有している物理テープドライブの Win32 ファイルハンドル。</summary>
         private readonly SafeFileHandle _handle;
 
         /// <summary>物理テープハンドルを受け取り、その所有権を保持する。</summary>
@@ -270,14 +275,22 @@ namespace SasahasoftTapeTestTool
     /// </summary>
     internal sealed class VirtualTapeDevice : ITapeDevice
     {
+        /// <summary>テープ先頭への巻き戻しを示す移動方式。</summary>
         private const uint TapeRewind = 0;
+        /// <summary>テープの絶対ブロック位置へ移動する移動方式。</summary>
         private const uint TapeAbsoluteBlock = 1;
+        /// <summary>テープの論理ブロック位置へ移動する移動方式。</summary>
         private const uint TapeLogicalBlock = 2;
+        /// <summary>FileMark を基準にテープ位置を移動する移動方式。</summary>
         private const uint TapeSpaceFilemarks = 6;
+        /// <summary>書き込むテープマークの種別として FileMark を示す定数。</summary>
         private const uint TapeFilemarks = 1;
+        /// <summary>ドライブ機能情報の容量機能ビット。</summary>
         private const uint TapeDriveCapacity = 0x00000100;
+        /// <summary>ドライブ機能情報の残量取得機能ビット。</summary>
         private const uint TapeDriveRemaining = 0x00000200;
 
+        /// <summary>操作対象となる模擬テープ媒体への参照。所有権は移さない。</summary>
         private readonly IVirtualTape _tape;
 
         /// <summary>所有権を移さず、模擬媒体を共通デバイス操作に接続する。</summary>

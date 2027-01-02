@@ -2,9 +2,13 @@ namespace SasahasoftTapeTestTool
 {
     internal static class TapePartitionLogic
     {
+        /// <summary>パーティション数指定による再構成に対応するドライブ機能ビット。</summary>
         private const uint TapeDriveSelectPartitions = 0x00000002;
+        /// <summary>サイズ指定によるパーティション作成に対応するドライブ機能ビット。</summary>
         private const uint TapeDriveInitiatorPartitions = 0x00000004;
+        /// <summary>総容量を取得できるドライブ機能ビット。</summary>
         private const uint TapeDriveCapacity = 0x00000100;
+        /// <summary>残容量を取得できるドライブ機能ビット。</summary>
         private const uint TapeDriveRemaining = 0x00000200;
 
         internal readonly record struct Snapshot(

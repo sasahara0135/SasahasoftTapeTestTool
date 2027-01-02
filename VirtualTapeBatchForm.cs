@@ -3,7 +3,9 @@ namespace SasahasoftTapeTestTool
     /// <summary>模擬媒体の一括作成を設定し、進行状況を表示する。</summary>
     public partial class VirtualTapeBatchForm : Form
     {
+        /// <summary>一括作成処理のキャンセル要求元。</summary>
         private CancellationTokenSource? _cancellation;
+        /// <summary>正常に作成済みの模擬媒体ファイル数。</summary>
         private int _created;
 
         /// <summary>デザイナー用に一括作成画面を初期化する。</summary>

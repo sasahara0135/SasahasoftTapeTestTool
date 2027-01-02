@@ -7,8 +7,11 @@ namespace SasahasoftTapeTestTool
     /// <summary>物理テープの同期操作に Windows の I/O キャンセルを要求する。</summary>
     internal static class CancellableTapePosition
     {
+        /// <summary>同期 I/O をキャンセルするスレッドを開く際に必要な終了権限フラグ。</summary>
         private const uint ThreadTerminate = 0x0001;
+        /// <summary>キャンセル対象スレッドが見つからない場合の Win32 エラーコード。</summary>
         private const int ErrorNotFound = 1168;
+        /// <summary>操作がキャンセルされた場合の Win32 エラーコード。</summary>
         private const uint ErrorOperationAborted = 995;
 
         /// <summary>同期操作の完了を待ち、キャンセル要求中は Windows に中断を要求する。</summary>

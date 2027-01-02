@@ -5,6 +5,7 @@ namespace SasahasoftTapeTestTool
     /// <summary>既存の媒体形式を使って連番の空媒体を作成する。</summary>
     internal static class VirtualTapeBatchCreator
     {
+        /// <summary>一括作成で許可する模擬媒体ファイルの最大数。</summary>
         internal const int MaximumCount = 10000;
 
         internal static string[] GetPaths(string directory, string prefix, int count)

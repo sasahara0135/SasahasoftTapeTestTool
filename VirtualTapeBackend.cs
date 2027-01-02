@@ -43,17 +43,29 @@ namespace SasahasoftTapeTestTool
     /// </summary>
     internal sealed class VirtualTapeBackend : IVirtualTape
     {
+        /// <summary>模擬テープ操作で使用する成功・無効ハンドル・不正データ・不正引数の状態コード。</summary>
         private const int Success = 0, InvalidHandle = 6, InvalidData = 13, InvalidParameter = 87;
+        /// <summary>模擬テープ操作で使用するバッファー不足・媒体終端・FileMark検出の状態コード。</summary>
         private const int InsufficientBuffer = 122, EndOfMedia = 1100, FilemarkDetected = 1101;
+        /// <summary>模擬テープ操作で使用する先頭・データなし・I/O デバイスエラーの状態コード。</summary>
         private const int BeginningOfMedia = 1102, NoDataDetected = 1104, IoDevice = 1117;
+        /// <summary>ヘッダー・ダイジェスト・コミット領域の固定バイト長。</summary>
         private const int HeaderSize = 32, DigestSize = 32, CommitSize = 80;
+        /// <summary>索引エントリー、ノードデータ、ノード全体の固定バイト長。</summary>
         private const int EntryHeaderSize = 24, NodeDataSize = 16 + 256 * 8, NodeSize = NodeDataSize + DigestSize;
+        /// <summary>媒体ヘッダーとヘッダーガードに使用する識別マジック。</summary>
         private const long HeaderMagic = 0x325041544D495653L, HeaderGuard = 0x325244484D495653L;
+        /// <summary>索引エントリーと索引ノードに使用する識別マジック。</summary>
         private const long EntryMagic = 0x3252544E45495653L, NodeMagic = 0x3245444F4E495653L;
+        /// <summary>コミット領域に使用する識別マジック。</summary>
         private const long CommitMagic = 0x3254494D4D4F4356L;
+        /// <summary>模擬媒体を格納するファイルストリーム。</summary>
         private FileStream stream;
+        /// <summary>模擬媒体の総容量。</summary>
         private long capacity;
+        /// <summary>現在の索引ルート、レコード数、使用量、読み書き位置。</summary>
         private long root, count, used, position;
+        /// <summary>媒体を破棄済みか、ファイルが障害状態になったか。</summary>
         private bool disposed, faulted;
 
         private readonly struct Entry

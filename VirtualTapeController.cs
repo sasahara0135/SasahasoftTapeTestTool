@@ -2,19 +2,33 @@ namespace SasahasoftTapeTestTool
 {
     internal sealed class VirtualTapeController : IDisposable
     {
+        /// <summary>フォーム全体を表示する親ウィンドウ。</summary>
         private readonly Form _owner;
+        /// <summary>物理テープと模擬テープを切り替える選択欄。</summary>
         private readonly ComboBox _tapeModeSelector;
+        /// <summary>模擬媒体を選択するボタン。</summary>
         private readonly Button _selectTapeButton;
+        /// <summary>物理ドライブ番号を選択する数値欄。</summary>
         private readonly NumericUpDown _driveIndexSelector;
+        /// <summary>現在テープ位置を表示するラベル。</summary>
         private readonly Label _tapePositionLabel;
+        /// <summary>現在ブロックサイズを表示するラベル。</summary>
         private readonly Label _blockSizeLabel;
+        /// <summary>パーティション状態を表示するラベル。</summary>
         private readonly Label _partitionStatusLabel;
+        /// <summary>テープ操作がアイドルかを判定する処理。</summary>
         private readonly Func<bool> _isOperationIdle;
+        /// <summary>操作ログにメッセージを追加する処理。</summary>
         private readonly Action<string> _appendLog;
+        /// <summary>装填媒体の巻ヘッダー状態を未確認にする処理。</summary>
         private readonly Action<string> _setLoadedTapeInfoUnknown;
+        /// <summary>例外を画面へ通知する処理。</summary>
         private readonly Action<Exception> _notifyException;
+        /// <summary>物理テープモードの元のウィンドウタイトル。</summary>
         private readonly string _physicalWindowTitle;
+        /// <summary>現在選択または交換中の模擬媒体。</summary>
         private IVirtualTape? _tape;
+        /// <summary>現在選択中の模擬媒体ファイルのパス。</summary>
         private string? _tapePath;
 
         /// <summary>媒体選択に必要なフォーム部品と通知先を設定する。</summary>

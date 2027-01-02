@@ -8,11 +8,17 @@ namespace SasahasoftTapeTestTool
 {
     internal sealed class MultiVolumeStreamingWriter
     {
+        /// <summary>テープ媒体の終端に到達した場合の Win32 エラーコード。</summary>
         private const int ErrorEndOfMedia = 1100;
+        /// <summary>テープ媒体のブロックサイズを取得する処理。</summary>
         private readonly Func<ITapeDevice, uint> _getMediaBlockSize;
+        /// <summary>テープバッファーサイズを検証する処理。</summary>
         private readonly Action<int, uint> _validateTapeBufferSize;
+        /// <summary>交換後にテープを巻き戻す処理。</summary>
         private readonly Action<ITapeDevice> _rewindTape;
+        /// <summary>テープへ単一の FileMark を書く処理。</summary>
         private readonly Action<ITapeDevice> _writeSingleFileMark;
+        /// <summary>Win32 エラー詳細を含む例外を生成する処理。</summary>
         private readonly Func<int, string, IOException> _createDetailedWin32Exception;
 
         /// <summary>複数巻の書き込みに必要なテープ操作を設定する。</summary>
@@ -67,24 +73,43 @@ namespace SasahasoftTapeTestTool
         /// <summary>tarデータを一定サイズのチェックサム付き物理レコードとしてテープへ送る。</summary>
         private sealed class MultiVolumeTarWriteStream : Stream
         {
+            /// <summary>テープ操作を委譲するストリーミングライターの所有インスタンス。</summary>
             private readonly MultiVolumeStreamingWriter _owner;
+            /// <summary>レコードを書き込むテープ操作窓口。</summary>
             private readonly ITapeDevice _handle;
+            /// <summary>テープ媒体のブロックサイズ。</summary>
             private readonly int _blockSize;
+            /// <summary>テープから読み書きするバッファーサイズ。</summary>
             private readonly int _bufferSize;
+            /// <summary>1レコード分の tar ペイロードを保持するバッファー。</summary>
             private readonly byte[] _payloadBuffer;
+            /// <summary>全巻で共有するアーカイブ識別子。</summary>
             private readonly Guid _archiveId;
+            /// <summary>保存元パスを UTF-8 化したヘッダー情報。</summary>
             private readonly byte[] _sourcePathBytes;
+            /// <summary>次巻への交換を要求する処理。</summary>
             private readonly Func<int, bool> _requestNextTape;
+            /// <summary>書き込んだバイト数を通知する処理。</summary>
             private readonly Action<long>? _progressCallback;
+            /// <summary>書き込み処理をキャンセルするトークン。</summary>
             private readonly CancellationToken _cancellationToken;
+            /// <summary>現在のペイロードバッファー内の使用バイト数。</summary>
             private int _payloadCount;
+            /// <summary>現在書き込んでいる巻番号。</summary>
             private int _volume = 1;
+            /// <summary>現在巻のデータレコード連番。</summary>
             private long _sequence;
+            /// <summary>現在までにバッファーへ追加したペイロードバイト数。</summary>
             private long _payloadBytes;
+            /// <summary>テープへの物理書き込み回数。</summary>
             private long _writeCalls;
+            /// <summary>テープへ実際に書き込んだ累計バイト数。</summary>
             private long _totalTapeBytes;
+            /// <summary>観測した最小の物理書き込みサイズ。</summary>
             private int _minimumWriteSize = int.MaxValue;
+            /// <summary>観測した最大の物理書き込みサイズ。</summary>
             private int _maximumWriteSize;
+            /// <summary>終了レコードを書いてストリームを完了したか。</summary>
             private bool _completed;
 
             /// <summary>巻情報とバッファーを初期化し、最初の巻ヘッダーを書き込む。</summary>

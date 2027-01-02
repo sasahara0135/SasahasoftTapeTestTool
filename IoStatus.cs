@@ -4,17 +4,26 @@ namespace SasahasoftTapeTestTool
 {
     internal static class IoStatus
     {
+        /// <summary>進捗ログを出力するバイト間隔。</summary>
         private const long IoProgressReportIntervalBytes = 64L * 1024L * 1024L;
 
         internal sealed class IoStatusSnapshot(string operation, long? totalBytes)
         {
+            /// <summary>実行中のテープ操作名。</summary>
             public readonly string Operation = operation;
+            /// <summary>処理対象の総バイト数。不明な場合は null。</summary>
             public readonly long? TotalBytes = totalBytes;
+            /// <summary>処理済みバイト数。</summary>
             public long TransferredBytes;
+            /// <summary>直前の進捗計測時点の処理済みバイト数。</summary>
             public long SampleBytes;
+            /// <summary>直前の進捗計測時点の経過時間。</summary>
             public TimeSpan SampleTime;
+            /// <summary>最後にログへ記録した処理済みバイト数。</summary>
             public long LastLoggedBytes;
+            /// <summary>次に進捗ログを出力するしきい値。</summary>
             public long NextLogBytes = IoProgressReportIntervalBytes;
+            /// <summary>処理中にスキップされたファイルがあるか。</summary>
             public bool HasSkippedFiles;
         }
 

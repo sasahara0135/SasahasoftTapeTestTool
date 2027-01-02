@@ -2,7 +2,9 @@ namespace SasahasoftTapeTestTool
 {
     internal static class TapeSpeedTest
     {
+        /// <summary>往復速度テストでテープへ書き込むデータ量。</summary>
         internal const long TapeRoundTripTestLength = 4L * 1024 * 1024 * 1024;
+        /// <summary>テープ末尾の FileMark を検出した場合の Win32 エラーコード。</summary>
         private const int ErrorFilemarkDetected = 1101;
 
         /// <summary>4 GiB のデータをテープに書き込み、巻き戻して読み戻し内容を照合する。</summary>

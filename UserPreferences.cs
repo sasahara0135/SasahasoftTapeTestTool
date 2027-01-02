@@ -18,6 +18,7 @@ namespace SasahasoftTapeTestTool
     /// <summary>ユーザーごとのドライブ選択情報を保存する。</summary>
     internal sealed class UserPreferencesStore
     {
+        /// <summary>ユーザー設定を保存する JSON ファイルのパス。</summary>
         private readonly string _path;
 
         /// <summary>設定ファイルの保存先を指定する。</summary>

@@ -5,9 +5,13 @@ namespace SasahasoftTapeTestTool
 {
     internal static class ArchiveMetadata
     {
+        /// <summary>単巻形式の保存元パスヘッダー識別マジック。</summary>
         private static readonly byte[] ArchiveMetadataMagic = "SSTGZM02"u8.ToArray();
+        /// <summary>複数巻形式の保存元パスヘッダー識別マジック。</summary>
         private static readonly byte[] MultiVolumeMetadataMagic = "SSTMVOL2"u8.ToArray();
+        /// <summary>保存元パスの厳格な UTF-8 エンコーディング。</summary>
         private static readonly UTF8Encoding MetadataEncoding = new(false, true);
+        /// <summary>保存元パスとして受け付ける最大 UTF-8 バイト数。</summary>
         private const int MaximumSourcePathBytes = 32768;
 
         /// <summary>保存元の絶対パスを長さ検証付きで UTF-8 に変換する。</summary>

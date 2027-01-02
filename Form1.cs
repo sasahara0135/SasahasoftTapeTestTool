@@ -99,14 +99,19 @@ namespace SasahasoftTapeTestTool
         private readonly System.Windows.Forms.Timer _ioElapsedTimer = new() { Interval = 250 };
         /// <summary>実行中I/O操作の経過時間計測用ストップウォッチ。</summary>
         private readonly Stopwatch _ioElapsedStopwatch = new();
+        /// <summary>進捗表示と速度計算に使用する I/O 状態スナップショット。</summary>
         private IoStatus.IoStatusSnapshot? _ioStatusSnapshot;
+        /// <summary>処理中に記録するディスク入出力失敗の一覧。</summary>
         private readonly List<DiskFailures.DiskFailure> _diskFailures = new();
+        /// <summary>ドライブ選択設定の読み書きを行う設定ストア。</summary>
         private readonly UserPreferencesStore _preferencesStore;
+        /// <summary>模擬テープの選択、交換、画面状態を管理するコントローラー。</summary>
         private VirtualTapeController _virtualTapeController = null!;
         /// <summary>模擬ドライブが選択されているかを返す。</summary>
         private bool _useVirtualTape => _virtualTapeController.UseVirtualTape;
         /// <summary>選択中の模擬媒体を返す。</summary>
         private IVirtualTape? _virtualTape => _virtualTapeController.Tape;
+        /// <summary>パーティション作成に指定するサイズ（MiB）。</summary>
         private uint _partitionSizeMb = 1024;
 
         /// <summary>
